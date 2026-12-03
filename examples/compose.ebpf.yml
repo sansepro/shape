@@ -1,0 +1,8 @@
+# Optional; requires Linux >=5.8 and Docker/runc support for CAP_BPF.
+services:
+  shape:
+    cap_add:
+      - NET_ADMIN
+      - BPF
+    environment:
+      classifier_backend: "${SHAPE_CLASSIFIER_BACKEND:-flower}"

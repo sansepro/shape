@@ -1,0 +1,7 @@
+# Optional: use only for authenticated local profile editing.
+services:
+  shape:
+    environment:
+      profile_write: "true"
+    volumes:
+      - ./shape-config:/config:rw

@@ -1,0 +1,11 @@
+# Run Prometheus in remnanode's network namespace or via an authenticated
+# private relay. Token file must be readable by the Prometheus user.
+global:
+  scrape_interval: 10s
+scrape_configs:
+  - job_name: shape
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/shape-token
+    static_configs:
+      - targets: ['127.0.0.1:9876']

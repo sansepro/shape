@@ -1,0 +1,15 @@
+/target/
+.env
+.env.*
+!.env.example
+/data/
+/shape-data/
+/examples/shape-data/
+*.pem
+*.key
+__pycache__/
+*.pyc
+*.token
+*.secret
+shape-token
+/shape-config/profiles.json

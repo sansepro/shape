@@ -1,0 +1,70 @@
+services:
+  shape:
+    image: ghcr.io/sansepro/shape:latest
+    container_name: shape
+    restart: unless-stopped
+    network_mode: "service:remnanode"
+    depends_on:
+      remnanode:
+        condition: service_started
+        restart: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    environment:
+      max_limit: "${SHAPE_MAX_LIMIT:-100}"
+      speed_client: "${SHAPE_SPEED_CLIENT:-10}"
+      speed_client_min: "${SHAPE_SPEED_CLIENT_MIN:-2}"
+      speed_client_shape: "${SHAPE_TRIGGER:-60}"
+      speed_client_shape_ramp: "${SHAPE_RAMP:-60}"
+      speed_client_shape_recovery: "${SHAPE_RECOVERY:-30}"
+      speed_client_shape_threshold: "${SHAPE_THRESHOLD:-70}"
+      speed_client_shape_idle_pct: "${SHAPE_IDLE_PCT:-20}"
+      interface: "${SHAPE_INTERFACE:-auto}"
+      inbound_tags: "${SHAPE_INBOUND_TAGS:-WEBSOCKET}"
+      webhook_token: "${SHAPE_TOKEN:-}"
+      webhook_port: "${SHAPE_PORT:-9876}"
+      socket_backend: "${SHAPE_SOCKET_BACKEND:-auto}"
+      max_flows: "${SHAPE_MAX_FLOWS:-65536}"
+      sample_interval: "${SHAPE_SAMPLE_INTERVAL:-2000}"
+      batch_ms: "${SHAPE_BATCH_MS:-100}"
+      shape_mode: "${SHAPE_MODE:-adaptive}"
+      shape_average_window: "${SHAPE_AVERAGE_WINDOW:-10}"
+      shape_decay: "${SHAPE_DECAY:-0.5}"
+      shape_recovery_ramp: "${SHAPE_RECOVERY_RAMP:-15}"
+      shape_congestion_threshold: "${SHAPE_CONGESTION_THRESHOLD:-80}"
+      shape_quota_mb: "${SHAPE_QUOTA_MB:-1000}"
+      socket_lookup_threshold: "${SHAPE_SOCKET_LOOKUP_THRESHOLD:-16}"
+      stats_backend: "${SHAPE_STATS_BACKEND:-auto}"
+      network_backend: "${SHAPE_NETWORK_BACKEND:-auto}"
+      classifier_backend: "${SHAPE_CLASSIFIER_BACKEND:-flower}"
+      workers: "${SHAPE_WORKERS:-2}"
+      queue_size: "${SHAPE_QUEUE_SIZE:-8192}"
+      max_http: "${SHAPE_MAX_HTTP:-256}"
+      reconcile_interval: "${SHAPE_RECONCILE_INTERVAL:-30}"
+      profile_write: "${SHAPE_PROFILE_WRITE:-false}"
+      persist_state: "${SHAPE_PERSIST_STATE:-true}"
+      state_ttl: "${SHAPE_STATE_TTL:-86400}"
+      metrics: "${SHAPE_METRICS:-true}"
+      profiles_file: "/config/profiles.json"
+      dry_run: "${SHAPE_DRY_RUN:-true}"
+    volumes:
+      - ./shape-data:/data
+      - ./shape-config:/config:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/shape", "--health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+

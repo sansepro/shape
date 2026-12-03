@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Real traffic test; creates isolated disposable network/containers; no published ports.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v docker >/dev/null
+backend=${SHAPE_TEST_NETWORK_BACKEND:-netlink}
+classifier=${SHAPE_TEST_CLASSIFIER:-flower}
+case "$backend" in netlink|tc) ;; *) echo 'test backend must be netlink or tc' >&2; exit 2;; esac
+case "$classifier" in flower|ebpf) ;; *) echo 'test classifier must be flower or ebpf' >&2; exit 2;; esac
+caps=(); if [[ "$classifier" == ebpf ]]; then caps+=(--cap-add BPF); fi
+
+suffix="$$"
+net="shape-smoke-$suffix"; target="shape-smoke-target-$suffix"; sidecar="shape-smoke-sidecar-$suffix"; client="shape-smoke-client-$suffix"
+work=$(mktemp -d)
+cleanup(){ docker rm -f "$client" "$sidecar" "$target" >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; rm -rf "$work"; }
+trap cleanup EXIT
+mkdir -p "$work/data" "$work/config"
+printf '%s\n' '{"inbounds":{"WS_ADAPT":{"mode":"adaptive","shape":4,"ramp":4,"average_window":2},"WS_FIXED":{"mode":"fixed","speed_client":5}}}' > "$work/config/profiles.json"
+docker build -t shape:smoke .
+docker network create "$net" >/dev/null
+docker run -d --name "$target" --network "$net" --network-alias shape-smoke-target -v "$PWD/tests/smoke.py:/smoke.py:ro" python:3.12-alpine python /smoke.py server >/dev/null
+docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN "${caps[@]}" --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -v "$work/config:/config:ro" -e webhook_token=synthetic-smoke-token-not-production -e inbound_tags=WS_ADAPT,WS_FIXED -e dry_run=false -e network_backend="$backend" -e classifier_backend="$classifier" -e reconcile_interval=5 -e max_limit=30 -e speed_client=10 -e speed_client_min=2 -e speed_client_shape_threshold=60 -e sample_interval=500 -e batch_ms=10 -e persist_state=false shape:smoke >/dev/null
+ok=false
+for _ in $(seq 1 30);do if docker exec "$sidecar" shape --health >/dev/null 2>&1;then ok=true;break;fi;sleep 1;done
+if [[ "$ok" != true ]]; then docker logs "$sidecar";exit 1;fi
+docker run -d --name "$client" --network "$net" -v "$PWD/tests/smoke.py:/smoke.py:ro" python:3.12-alpine python /smoke.py client >/dev/null
+sleep 14
+docker exec "$sidecar" shape --status > "$work/status.json"
+python3 - "$work/status.json" "$backend" "$classifier" <<'PYTEST'
+import json,sys
+x=json.load(open(sys.argv[1])); assert x['network_backend']==('tc-batch' if sys.argv[2]=='tc' else 'netlink'),x
+assert x['classifier_backend']==sys.argv[3] and x['healthy'],x
+assert x['repair_errors']==0 and x['tc_errors']==0 and x['reconciles']==0,x
+print('PASS: selected backend, no errors or unsolicited repairs')
+PYTEST
+docker exec "$sidecar" shape --users > "$work/users.json"
+python3 - "$work/users.json" <<'PY'
+import json,sys
+x=json.load(open(sys.argv[1]));u={a['inbound']:a for a in x['accounts']}
+assert x['total']==2, x
+assert u['WS_ADAPT']['down']['mode']=='Limited', u
+assert u['WS_ADAPT']['down']['ceil']==2000, u
+assert u['WS_FIXED']['down']['ceil']==5000, u
+assert u['WS_ADAPT']['class']!=u['WS_FIXED']['class'], u
+print('PASS: one account, two independent inbound profiles; adaptive/fixed ceilings verified')
+PY
+code=$(docker wait "$client"); docker logs "$client"; docker logs "$sidecar"; [[ "$code" == 0 ]]

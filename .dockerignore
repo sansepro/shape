@@ -1,0 +1,11 @@
+target
+.git
+.github
+examples
+monitoring
+tools
+tests
+.env
+.env.*
+*.zip
+__pycache__

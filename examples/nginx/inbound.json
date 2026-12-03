@@ -1,0 +1,17 @@
+{
+  "tag": "WEBSOCKET",
+  "listen": "0.0.0.0",
+  "port": 11112,
+  "protocol": "vless",
+  "settings": {
+    "clients": [],
+    "decryption": "none"
+  },
+  "streamSettings": {
+    "network": "ws",
+    "security": "none",
+    "wsSettings": {
+      "path": "/ws"
+    }
+  }
+}
