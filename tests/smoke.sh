@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v docker >/dev/null
-backend=${SHAPE_TEST_NETWORK_BACKEND:-netlink}
-classifier=${SHAPE_TEST_CLASSIFIER:-flower}
+backend=${1:-netlink}
+classifier=${2:-flower}
 case "$backend" in netlink|tc) ;; *) echo 'test backend must be netlink or tc' >&2; exit 2;; esac
 case "$classifier" in flower|ebpf) ;; *) echo 'test classifier must be flower or ebpf' >&2; exit 2;; esac
 caps=(); if [[ "$classifier" == ebpf ]]; then caps+=(--cap-add BPF); fi
@@ -19,7 +19,29 @@ printf '%s\n' '{"inbounds":{"WS_ADAPT":{"mode":"adaptive","shape":4,"ramp":4,"av
 docker build -t shape:smoke .
 docker network create "$net" >/dev/null
 docker run -d --name "$target" --network "$net" --network-alias shape-smoke-target -v "$PWD/tests/smoke.py:/smoke.py:ro" python:3.12-alpine python /smoke.py server >/dev/null
-docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN "${caps[@]}" --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -v "$work/config:/config:ro" -e webhook_token=synthetic-smoke-token-not-production -e inbound_tags=WS_ADAPT,WS_FIXED -e dry_run=false -e network_backend="$backend" -e classifier_backend="$classifier" -e reconcile_interval=5 -e max_limit=30 -e speed_client=10 -e speed_client_min=2 -e speed_client_shape_threshold=60 -e sample_interval=500 -e batch_ms=10 -e persist_state=false shape:smoke >/dev/null
+cat > "$work/config/config.json" <<JSON
+{
+  "webhook_token": "synthetic-smoke-token-not-production",
+  "event_backend": "unix",
+  "unix_socket": "@shape",
+  "inbound_tags": [
+    "WS_ADAPT",
+    "WS_FIXED"
+  ],
+  "dry_run": false,
+  "network_backend": "$backend",
+  "classifier_backend": "$classifier",
+  "reconcile_interval": 5,
+  "max_limit": 30,
+  "speed_client": 10,
+  "speed_client_min": 2,
+  "threshold": 60,
+  "sample_interval": 500,
+  "batch_ms": 10,
+  "persist_state": false
+}
+JSON
+docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN "${caps[@]}" --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -v "$work/config:/config:ro" shape:smoke >/dev/null
 ok=false
 for _ in $(seq 1 30);do if docker exec "$sidecar" shape --health >/dev/null 2>&1;then ok=true;break;fi;sleep 1;done
 if [[ "$ok" != true ]]; then docker logs "$sidecar";exit 1;fi
@@ -30,6 +52,7 @@ python3 - "$work/status.json" "$backend" "$classifier" <<'PYTEST'
 import json,sys
 x=json.load(open(sys.argv[1])); assert x['network_backend']==('tc-batch' if sys.argv[2]=='tc' else 'netlink'),x
 assert x['classifier_backend']==sys.argv[3] and x['healthy'],x
+assert x['event_backend']=='unix' and x['unix_socket']=='@shape',x
 assert x['repair_errors']==0 and x['tc_errors']==0 and x['reconciles']==0,x
 print('PASS: selected backend, no errors or unsolicited repairs')
 PYTEST

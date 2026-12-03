@@ -136,6 +136,8 @@ fn accounts(f:&mut Frame,area:Rect,ui:&mut Ui) {
 fn diagnostics(f:&mut Frame,area:Rect,ui:&Ui) {
     let v=&ui.data.status;let items=[("Mapped","mapped"),("Skipped","skipped"),("Duplicates","duplicates"),("Queue depth","queue_depth"),("Queue dropped","queue_dropped"),("HTTP busy","http_busy"),("TC errors","tc_errors"),("Stats errors","stats_errors"),("Snapshot errors","snapshot_errors"),("Missing counters","counter_missing"),("Reconciliations","reconciles"),("Repair errors","repair_errors"),("Closed events","closed_events"),("Reload errors","reload_errors"),("State errors","state_errors")];
     let mut lines=vec![Line::from(vec![muted("Uptime                 "),text(uptime(u(v,"uptime_seconds")))]),Line::from(vec![muted("Classification mean    "),text(format!("{:.2} ms",n(v,"classification_ms_avg")))]),Line::from(vec![muted("Profiles               "),color(if v["profiles_valid"].as_bool()==Some(true){"Valid"}else{"Unknown / invalid"},if v["profiles_valid"].as_bool()==Some(true){MINT}else{AMBER})])];
+    lines.push(Line::from(vec![muted("Event transport        "),text(safe(s(v,"event_backend")))]));
+    if s(v,"event_backend")=="unix" {lines.push(Line::from(vec![muted("Event socket           "),text(safe(s(v,"unix_socket")))]));}
     for (label,k) in items {let value=u(v,k);lines.push(Line::from(vec![muted(format!("{label:<23}")),color(pretty(value),if (k.contains("errors")||k=="queue_dropped"||k=="http_busy"||k=="counter_missing")&&value>0{RED}else{TEXT})]));}
     f.render_widget(Paragraph::new(lines).block(panel("Diagnostics")).scroll((ui.offset.min(u16::MAX as usize) as u16,0)),area);
 }
@@ -167,6 +169,6 @@ pub fn top()->Result<()> {
     }Ok(())})();stop.store(true,Ordering::Relaxed);result
 }
 
-pub fn stdio_proxy()->Result<()> {let port:u16=std::env::var("webhook_port").unwrap_or("9876".into()).parse()?;let mut s=TcpStream::connect_timeout(&([127,0,0,1],port).into(),Duration::from_secs(3))?;let mut w=s.try_clone()?;std::thread::spawn(move||{let _=io::copy(&mut io::stdin().lock(),&mut w);let _=w.shutdown(Shutdown::Write);});let mut out=io::stdout().lock();let mut buf=[0u8;65536];loop{let n=s.read(&mut buf)?;if n==0{break}out.write_all(&buf[..n])?;out.flush()?;}Ok(())}
+pub fn stdio_proxy()->Result<()> {let port=crate::config::Config::load()?.port;let mut s=TcpStream::connect_timeout(&([127,0,0,1],port).into(),Duration::from_secs(3))?;let mut w=s.try_clone()?;std::thread::spawn(move||{let _=io::copy(&mut io::stdin().lock(),&mut w);let _=w.shutdown(Shutdown::Write);});let mut out=io::stdout().lock();let mut buf=[0u8;65536];loop{let n=s.read(&mut buf)?;if n==0{break}out.write_all(&buf[..n])?;out.flush()?;}Ok(())}
 
 #[cfg(test)]mod tests{use super::*;use ratatui::backend::TestBackend;#[test]fn all_pages(){for (w,h) in [(100,30),(80,24),(40,12)]{let mut t=Terminal::new(TestBackend::new(w,h)).unwrap();let mut ui=Ui::default();ui.data.status=serde_json::json!({"healthy":true,"users":1,"unique_accounts":1,"max_kbit":100000,"load_down_pct":42.0,"network_backend":"netlink","classifier_backend":"flower"});for p in 0..5{ui.select(p);t.draw(|f|draw(f,&mut ui)).unwrap();}}}#[test]fn formatting(){assert_eq!(pretty(1234567),"1,234,567");assert_eq!(safe("a\x1bb"),"ab");assert_eq!(uptime(90061),"1d 01h 01m");}}

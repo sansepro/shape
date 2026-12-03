@@ -17,7 +17,7 @@ fn namespace()->Result<String>{Ok(fs::read_link("/proc/self/ns/net")?.to_string_
 #[derive(Serialize,Deserialize)]struct Journal{namespace:String,devices:HashSet<String>}
 pub struct Tc { pub dry:bool, devices:HashSet<String>, routes:HashMap<(IpAddr,IpAddr),(String,Instant)>, owned:bool, pub pending:Vec<String>, stats_backend: String, native:Option<Native>, bpf:Option<Bpf>, network_mode:String, classifier_mode:String }
 impl Tc {
-    pub fn new(dry:bool)->Self{Self{dry,devices:HashSet::new(),routes:HashMap::new(),owned:false,pending:Vec::new(),stats_backend:std::env::var("stats_backend").unwrap_or("auto".into()),native:None,bpf:None,network_mode:std::env::var("network_backend").unwrap_or("auto".into()),classifier_mode:std::env::var("classifier_backend").unwrap_or("flower".into())}}
+    pub fn new(c:&Config)->Self{Self{dry:c.dry,devices:HashSet::new(),routes:HashMap::new(),owned:false,pending:Vec::new(),stats_backend:c.stats_backend.clone(),native:None,bpf:None,network_mode:c.network_backend.clone(),classifier_mode:c.classifier_backend.clone()}}
     pub fn fallback(&mut self)->bool{if self.bpf.is_some()&&self.classifier_mode=="auto"{self.classifier_mode="flower".into();return true}if self.native.is_some()&&self.network_mode=="auto"&&self.classifier_mode!="ebpf"{self.network_mode="tc".into();return true}false}
     pub fn backend(&self)->&str{if self.native.is_some(){"netlink"}else{"tc-batch"}}
     pub fn classifier(&self)->&str{if self.bpf.is_some(){"ebpf"}else{"flower"}}

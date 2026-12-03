@@ -1,7 +1,6 @@
 /target/
 .env
 .env.*
-!.env.example
 /data/
 /shape-data/
 /examples/shape-data/
@@ -13,3 +12,5 @@ __pycache__/
 *.secret
 shape-token
 /shape-config/profiles.json
+/shape-config/config.json
+!/examples/shape-config/config.json

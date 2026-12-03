@@ -1,14 +1,25 @@
 # Synthetic Xray webhooks and TCP streams. Run only via smoke.sh in isolated Docker network.
-import json, socket, sys, threading, time, urllib.request
+import json, socket, sys, threading, time, http.client
 TOKEN = 'synthetic-smoke-token-not-production'
 def server(port, tag):
     listener = socket.socket(); listener.bind(('0.0.0.0', port)); listener.listen()
     conn, peer = listener.accept()
     with conn:
         local = conn.getsockname()
-        req = urllib.request.Request('http://127.0.0.1:9876/api/connection', method='POST', headers={'X-API-Key': TOKEN, 'Content-Type': 'application/json'}, data=json.dumps({'email':'same-test-account','inboundTag':tag,'source':f'{peer[0]}:{peer[1]}','inboundLocal':f'{local[0]}:{local[1]}'}).encode())
-        with urllib.request.urlopen(req,timeout=5) as response:
-            assert response.status == 202
+        body = json.dumps({'email':'same-test-account','inboundTag':tag,'source':f'{peer[0]}:{peer[1]}','inboundLocal':f'{local[0]}:{local[1]}'}).encode()
+        class UnixHTTP(http.client.HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.settimeout(self.timeout)
+                self.sock.connect(b'\0shape')
+        request = UnixHTTP('localhost', timeout=5)
+        try:
+            request.request('POST', '/api/connection', body=body, headers={'X-API-Key': TOKEN, 'Content-Type': 'application/json'})
+            response = request.getresponse()
+            assert response.status == 202, response.status
+            response.read()
+        finally:
+            request.close()
         # Keep socket established while waiting for the classifier, then send continuously.
         time.sleep(1)
         until = time.monotonic()+22

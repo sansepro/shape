@@ -4,5 +4,3 @@ services:
     cap_add:
       - NET_ADMIN
       - BPF
-    environment:
-      classifier_backend: "${SHAPE_CLASSIFIER_BACKEND:-flower}"

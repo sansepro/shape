@@ -1,7 +1,5 @@
-# Optional: use only for authenticated local profile editing.
+# Compatibility override; config.json profile_write controls authenticated profile editing.
 services:
   shape:
-    environment:
-      profile_write: "true"
     volumes:
       - ./shape-config:/config:rw

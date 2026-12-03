@@ -9,3 +9,6 @@ tests
 .env.*
 *.zip
 __pycache__
+shape-config
+shape-data
+data

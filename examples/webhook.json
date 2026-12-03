@@ -1,9 +1,11 @@
 {
+  "network": "tcp,udp",
   "webhook": {
-    "url": "http://127.0.0.1:9876/api/connection",
-    "deduplication": 0,
+    "url": "@shape:/api/connection",
     "headers": {
-      "X-API-Key": "REPLACE_WITH_SHAPE_TOKEN"
-    }
-  }
+      "X-API-Key": "webhook_token"
+    },
+    "deduplication": 0
+  },
+  "outboundTag": "DIRECT"
 }
