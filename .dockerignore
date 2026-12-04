@@ -3,7 +3,6 @@ target
 .github
 examples
 monitoring
-tools
 tests
 .env
 .env.*

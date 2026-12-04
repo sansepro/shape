@@ -1,23 +1,30 @@
+<div align="center">
+
 # shape
 
-Управление скоростью аккаунтов Xray / Remnanode. Rust · Unix Socket · HTB / IFB · Netlink · Flower / eBPF.
+**Шейпинг трафика Xray / Remnanode по аккаунтам**
 
-[![Release](https://img.shields.io/badge/GitHub-Releases-24292f?style=flat-square)](https://github.com/sansepro/shape/releases) [![Build](https://github.com/sansepro/shape/actions/workflows/release.yml/badge.svg)](https://github.com/sansepro/shape/actions/workflows/release.yml) [![GHCR](https://img.shields.io/badge/GHCR-shape-24292f?style=flat-square)](https://github.com/sansepro/shape/pkgs/container/shape)
+[![Release](https://img.shields.io/badge/GitHub-Releases-24292f?style=flat-square)](https://github.com/sansepro/shape/releases)
+[![Build](https://github.com/sansepro/shape/actions/workflows/release.yml/badge.svg)](https://github.com/sansepro/shape/actions/workflows/release.yml)
+[![GHCR](https://img.shields.io/badge/GHCR-shape-24292f?style=flat-square)](https://github.com/sansepro/shape/pkgs/container/shape)
 
-[Установка](#установка) · [Xray](#xray) · [Настройки](#настройки) · [Управление](#управление)
+Rust · HTB / IFB · Netlink · Unix Socket
 
-## Возможности
+[Установка](#установка) · [Настройки](#настройки) · [Управление](#управление) · [Документация](#документация)
 
-- Общий лимит канала и лимиты аккаунтов по Inbound, отдельно для Upload и Download.
-- Адаптивный шейпинг, пять режимов, горячая загрузка профилей.
-- RTNETLINK, SOCK_DIAG, Flower, экспериментальный eBPF, восстановление правил.
-- TUI, локальный Dashboard, HTTP API, Prometheus, Grafana.
+</div>
+
+- Общий лимит канала и лимиты аккаунтов по входам Xray, отдельно для загрузки и отдачи.
+- Пять режимов шейпинга, горячая загрузка профилей.
+- Русскоязычный TUI, локальный API, Prometheus и Grafana.
 
 ## Установка
 
-Linux, Docker Compose, Xray с поддержкой routing webhook через Unix Socket. Поддержка HTB, IFB, Flower, mirred и fq_codel в ядре. Предпочтительна изолированная Docker bridge-сеть.
+Linux, Docker Compose, Xray с поддержкой Unix webhook. Ядро: HTB, IFB, Flower, mirred, fq_codel.
 
-Добавьте сервис `shape` в существующий `docker-compose.yml` (сервис ноды — `remnanode`):
+### 1. Docker Compose
+
+Добавьте сервис в существующий Compose с `remnanode`.
 
 ```yaml
 services:
@@ -58,17 +65,19 @@ services:
 docker compose up -d shape
 ```
 
-При первом запуске создаётся `shape-config/config.json` со стандартными настройками и случайным `webhook_token` (64 hex-символа). Если токен отсутствует, пуст или равен `null`, он генерируется автоматически. Существующий корректный токен сохраняется. `.env` не требуется.
+### 2. Конфигурация
+
+При первом запуске создаётся `shape-config/config.json` с правами `0600` и случайным токеном. `.env` не нужен. Если токен отсутствует, пуст или равен `null`, он генерируется автоматически; действующий токен сохраняется.
 
 ```bash
 sudo cat shape-config/config.json
 ```
 
-Укажите реальные `inbound_tags` из профиля Xray. По умолчанию используется `DEFAULT`, а `dry_run` включён. Каталог `/config` должен быть доступен для записи; созданный файл имеет права `0600`. Не публикуйте токен.
+Укажите реальные теги Xray в `inbound_tags`. Пока оставьте `"dry_run": true`.
 
-## Xray
+### 3. Xray
 
-В конец массива `routing.rules` добавьте правило:
+Добавьте в конец массива `routing.rules`:
 
 ```json
 {
@@ -84,9 +93,14 @@ sudo cat shape-config/config.json
 }
 ```
 
-Замените `webhook_token` значением из `shape-config/config.json`. По умолчанию события передаются через abstract Unix Socket `@shape` в общем network namespace. Дополнительный volume не требуется. HTTP-порт используется только для локального управления. Если изменён `unix_socket`, замените имя сокета в URL. `DIRECT` должен существовать в `outbounds` и соответствовать нужному маршруту по умолчанию. Xray выбирает первое подходящее правило: если трафик обрабатывается более ранними правилами, добавьте блок `webhook` и в них, сохраняя исходные маршруты. При `IPIfNonMatch` новый catch-all может изменить маршрутизацию; проверьте профиль перед применением.
+Замените `webhook_token` значением из `config.json`. `DIRECT` должен существовать в `outbounds` и быть нужным маршрутом по умолчанию.
 
-Примените профиль Xray, перезапустите shape, переподключите клиента и проверьте регистрацию соединений:
+> [!IMPORTANT]
+> Xray выбирает первое подходящее правило. Добавьте webhook и в более ранние правила, если они обслуживают управляемый трафик, сохраняя их маршруты. Catch-all может изменить поведение `IPIfNonMatch`.
+
+### 4. Проверка и включение
+
+Примените профиль Xray, перезапустите shape и переподключите клиента.
 
 ```bash
 docker restart shape
@@ -94,37 +108,24 @@ docker exec shape shape status
 docker exec -it shape shape top
 ```
 
-После проверки установите `"dry_run": false` в `config.json`, снова перезапустите shape и переподключите клиента.
-
-Контроллер поддерживает TCP-сокеты, в том числе RAW/TCP + REALITY при корректных полях webhook (`email`, `inboundTag`, `source`, `inboundLocal`). HTTP/2 и XHTTP требуют проверки сопоставления сокетов. Нативный UDP/QUIC не поддерживается; `tcp,udp` в правиле маршрутизации не добавляет поддержку UDP-сокетов. Неопознанный трафик не ограничивается (fail-open).
-
-[Пример Nginx](examples/nginx/README.md) · [Скрипт добавления webhook](patch_profile.py)
+Если соединения регистрируются (`mapped` растёт, видны аккаунты), установите `"dry_run": false`, снова перезапустите shape и переподключите клиента.
 
 ## Настройки
 
-`shape-config/config.json` — основные параметры (скорости в Мбит/с, время в секундах):
+Основные параметры `shape-config/config.json`:
 
 | Поле | По умолчанию | Назначение |
 | --- | ---: | --- |
-| `max_limit` | 100 | Общий лимит на направление |
-| `speed_client` | 10 | Потолок аккаунта |
-| `speed_client_min` | 2 | Потолок после шейпинга |
-| `mode` | `adaptive` | Режим |
-| `shape` | 60 | Накопленное время высокой нагрузки |
-| `ramp` | 60 | Время снижения |
-| `recovery` | 30 | Время низкой нагрузки до восстановления |
+| `max_limit` | 100 | Лимит канала, Мбит/с на направление |
+| `speed_client` | 10 | Максимум аккаунта, Мбит/с |
+| `speed_client_min` | 2 | Потолок после снижения, Мбит/с |
+| `mode` | `adaptive` | Режим шейпинга |
+| `shape` / `ramp` / `recovery` | 60 / 60 / 30 | Нагрузка / снижение / простой, с |
 | `threshold` | 70 | Порог нагрузки, % |
-| `inbound_tags` | `["DEFAULT"]` | Управляемые Inbound |
-| `event_backend` | `unix` | Приём событий (`unix` / `http`) |
-| `unix_socket` | `@shape` | Имя abstract-сокета |
-| `webhook_port` | 9876 | Локальный порт управления |
-| `dry_run` | `true` | Классификация без ограничения |
+| `inbound_tags` | `["DEFAULT"]` | Управляемые входы |
+| `dry_run` | `true` | Проверка без ограничения |
 
-Устройства одного аккаунта в одном Inbound используют общий лимит. При нехватке общей полосы гарантии HTB уменьшаются. Режимы: `fixed`, `adaptive`, `congestion`, `hybrid`, `quota`.
-
-### Профили Inbound
-
-`shape-config/profiles.json` (необязательный файл):
+Необязательный `shape-config/profiles.json` переопределяет параметры по входам:
 
 ```json
 {
@@ -138,35 +139,44 @@ docker exec -it shape shape top
 }
 ```
 
-Тег `FAST` должен присутствовать в `inbound_tags`. Остальные параметры наследуются из `config.json`. Профили перечитываются автоматически; изменение основного файла требует рестарта.
+`FAST` должен быть в `inbound_tags`. Профили перечитываются автоматически; для изменения `config.json` нужен рестарт.
 
-[Все параметры и режимы](docs/configuration.md) · [Полный пример config.json](examples/shape-config/config.json)
+[Все параметры и режимы](docs/configuration.md) · [Пример config.json](examples/shape-config/config.json)
 
 ## Управление
 
 ```bash
 docker exec -it shape shape top
-docker exec shape shape status
-docker exec shape shape users
-docker exec shape shape flows
-docker exec shape shape check
-docker exec shape shape reload
-docker exec shape shape metrics
 ```
 
-`top` — вкладки Overview, Inbounds, Accounts, Diagnostics, Profiles. `1–5` — вкладки, `/` — поиск, `S` — сортировка, `?` — помощь, `Q` — выход.
+Русский TUI: обзор, входы, аккаунты с email, диагностика и таблицы профилей. `1–5` — вкладки, `/` — поиск, `Enter` — подробности, `?` — помощь, `Q` — выход.
 
-[Мониторинг и API](docs/monitoring.md) · [Grafana](monitoring/grafana-shape.json) · [Prometheus](monitoring/prometheus.yml) · [Диагностика и eBPF](docs/diagnostics.md)
+```bash
+docker exec shape shape status
+docker exec shape shape check
+docker exec shape shape reload
+```
 
 ## Обновление
 
-При переходе с HTTP замените URL webhook на `@shape:/api/connection` во всех соответствующих правилах Xray. Старый `config.json` без `event_backend` автоматически использует Unix; токен и профили сохраняются. Для сохранения HTTP явно установите `"event_backend": "http"`.
+> [!WARNING]
+> При переходе со старой версии без меток владения TC сначала проверьте [сетевые правила](docs/diagnostics.md#владение-сетевыми-правилами): старая очистка могла затронуть чужие фильтры.
 
 ```bash
 docker compose pull shape
 docker compose up -d --force-recreate --no-deps shape
 ```
 
-Образы AMD64 / ARM64 публикуются в `ghcr.io/sansepro/shape` только при публикации GitHub Release. Push, pull request и отдельная отправка тега сборку не запускают.
+При переходе с HTTP обновите URL webhook на `@shape:/api/connection` или явно выберите `"event_backend": "http"`. [Подробнее о транспорте](docs/configuration.md#приём-событий).
 
-Для старых сборок Xray установите `"event_backend": "http"` и используйте `http://127.0.0.1:9876/api/connection` (порт из `webhook_port`). В режиме `unix` этот HTTP endpoint закрыт. API управления слушает `127.0.0.1` в namespace ноды. Публикация порта не требуется. Запись профилей через API отключена по умолчанию. Не запускайте два контроллера в одном namespace. Проверяйте поддержку выбранного backend на целевом ядре.
+## Документация
+
+| Раздел | Содержание |
+| --- | --- |
+| [Конфигурация](docs/configuration.md) | Все 37 параметров, профили, режимы, транспорты |
+| [Мониторинг](docs/monitoring.md) | TUI, CLI, API, Prometheus, Grafana |
+| [Диагностика](docs/diagnostics.md) | Ошибки, сетевые backend, локальная сборка, безопасность |
+| [Nginx](examples/nginx/README.md) | Необязательный пример WebSocket |
+
+> [!NOTE]
+> shape ограничивает распознанные TCP-соединения. Нативный UDP/QUIC не поддерживается. Неопознанный трафик проходит без ограничения (fail-open). Изолированная bridge-сеть предпочтительна; `NET_ADMIN` в host network затрагивает сеть хоста. [Ограничения](docs/diagnostics.md#границы-применения).

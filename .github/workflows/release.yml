@@ -48,7 +48,7 @@ jobs:
         run: |
           bash -n tests/smoke.sh
           bash -n tests/reconcile.sh
-          python3 -m py_compile patch_profile.py tools/dashboard_tunnel.py tests/smoke.py
+          python3 -m py_compile patch_profile.py tests/smoke.py
           python3 - <<'PY'
           import json, pathlib
           for p in pathlib.Path('.').rglob('*.json'):
