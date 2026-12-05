@@ -14,3 +14,9 @@ shape-token
 /shape-config/profiles.json
 /shape-config/config.json
 !/examples/shape-config/config.json
+/node_modules/
+/web/node_modules/
+/web/dist/
+/controller/node_modules/
+/controller-data/
+/tls/

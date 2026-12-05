@@ -1,5 +1,0 @@
-# Compatibility override; config.json profile_write controls authenticated profile editing.
-services:
-  shape:
-    volumes:
-      - ./shape-config:/config:rw

@@ -1,0 +1,85 @@
+syntax = "proto3";
+package shape.v1;
+service Control { rpc Connect(stream AgentMessage) returns (stream ControllerMessage); }
+message AgentMessage {
+  uint64 applied_revision = 1;
+  uint64 result_revision = 2;
+  bool success = 3;
+  string error = 4;
+  reserved 5;
+  Summary summary = 6;
+  Inbounds inbounds = 7;
+  AccountDelta accounts = 8;
+  uint32 protocol_version = 9;
+  string node_id = 10;
+  bytes proof = 11;
+}
+message ControllerMessage {
+  uint64 revision = 1;
+  bytes configuration_json = 2;
+  uint64 subscription = 3;
+  uint32 protocol_version = 4;
+  bytes challenge = 5;
+  bool authenticated = 6;
+}
+message Summary {
+  string event_backend = 1;
+  string unix_socket = 2;
+  string network_backend = 3;
+  string classifier_backend = 4;
+  bool healthy = 5;
+  bool profiles_valid = 6;
+  bool dry_run = 7;
+  double process_cpu_pct = 8;
+  double load_up_pct = 9;
+  double load_down_pct = 10;
+  double classification_ms_avg = 11;
+  uint64 process_rss_bytes = 12;
+  uint64 uptime_seconds = 13;
+  uint64 reconciles = 14;
+  uint64 repair_errors = 15;
+  uint64 closed_events = 16;
+  uint64 http_busy = 17;
+  uint64 revision = 18;
+  uint64 excluded_emails = 19;
+  uint64 users = 20;
+  uint64 unique_accounts = 21;
+  uint64 flows = 22;
+  uint64 mapped = 23;
+  uint64 skipped = 24;
+  uint64 duplicates = 25;
+  uint64 queue_depth = 26;
+  uint64 queue_dropped = 27;
+  uint64 max_kbit = 28;
+  uint64 limited_up = 29;
+  uint64 limited_down = 30;
+  uint64 ramp_up = 31;
+  uint64 ramp_down = 32;
+  uint64 normal_up = 33;
+  uint64 normal_down = 34;
+  uint64 recovery_up = 35;
+  uint64 recovery_down = 36;
+  uint64 snapshot_errors = 37;
+  uint64 stats_errors = 38;
+  uint64 counter_missing = 39;
+  uint64 tc_errors = 40;
+  uint64 reload_errors = 41;
+  uint64 state_errors = 42;
+  double measured_up_kbit = 50;
+  double measured_down_kbit = 51;
+  uint64 received = 52;
+  uint64 rejected = 53;
+  uint32 host_cores = 54;
+  double host_cpu_pct = 55;
+  uint64 host_ram_used = 56;
+  uint64 host_ram_total = 57;
+}
+message Inbound { string tag = 1; uint64 users = 2; uint64 flows = 3; }
+message Inbounds { repeated Inbound rows = 1; }
+message Direction { uint64 ceil = 1; string mode = 2; double measured = 3; double average = 4; double hot = 5; }
+message AccountRow { string email = 1; string inbound = 2; string class = 3; uint64 rate_kbit = 4; Direction up = 5; Direction down = 6; }
+message AccountKey { string email = 1; string inbound = 2; }
+message AccountDelta { uint64 subscription = 1; uint64 sequence = 2; bool full = 3; uint64 total = 4; bool truncated = 5; repeated AccountRow upsert = 6; repeated AccountKey removed = 7; repeated AccountPatch patches = 8; }
+// Masks distinguish changed zero values from absent scalar fields.
+message DirectionPatch { uint32 mask = 1; uint64 ceil = 2; string mode = 3; double measured = 4; double average = 5; double hot = 6; }
+message AccountPatch { string email = 1; string inbound = 2; uint32 mask = 3; string class = 4; uint64 rate_kbit = 5; DirectionPatch up = 6; DirectionPatch down = 7; }

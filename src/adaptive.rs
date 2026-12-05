@@ -7,17 +7,18 @@ pub enum Mode{Normal,Ramp,Limited,Recovery}
 pub struct Shape {
     pub ceil:u64,pub mode:Mode,pub measured:f64,pub average:f64,pub hot:f64,
     quiet:f64,progress:f64,from:u64,quota:u64,
-    #[serde(skip)]last:Option<(f64,u64)>,#[serde(skip)]window:VecDeque<(f64,f64)>,
+    #[serde(skip)]last:Option<(f64,u64)>,#[serde(skip)]window:VecDeque<(f64,f64)>,#[serde(skip)]window_time:f64,#[serde(skip)]window_sum:f64,
 }
 impl Shape {
-    pub fn new(peak:u64)->Self{Self{ceil:peak,mode:Mode::Normal,measured:0.,average:0.,hot:0.,quiet:0.,progress:0.,from:peak,quota:0,last:None,window:VecDeque::new()}}
-    pub fn detach(&mut self){self.last=None;self.window.clear();self.measured=0.;self.average=0.;self.quiet=0.;}
+    pub fn new(peak:u64)->Self{Self{ceil:peak,mode:Mode::Normal,measured:0.,average:0.,hot:0.,quiet:0.,progress:0.,from:peak,quota:0,last:None,window:VecDeque::new(),window_time:0.,window_sum:0.}}
+    pub fn detach(&mut self){self.last=None;self.clear_window();self.measured=0.;self.average=0.;self.quiet=0.;}
     pub fn valid_for(&self,p:&Policy)->bool{self.ceil>=p.min&&self.ceil<=p.peak&&self.from>=p.min&&self.from<=p.peak&&self.hot.is_finite()&&self.hot>=0.&&self.quiet.is_finite()&&self.quiet>=0.&&self.progress.is_finite()&&self.progress>=0.&&(self.mode!=Mode::Limited||self.ceil==p.min)&&(self.mode!=Mode::Normal||self.ceil==p.peak)&&p.enabled()}
-    fn avg(&mut self,dt:f64,p:&Policy){if p.average==0.{self.average=self.measured;return}self.window.push_back((dt,self.measured));let mut total:f64=self.window.iter().map(|v|v.0).sum();while total>p.average{let excess=total-p.average;let Some(front)=self.window.front_mut()else{break};if front.0<=excess+1e-9{total-=front.0;self.window.pop_front();}else{front.0-=excess;total-=excess;break}}self.average=if total>0.{self.window.iter().map(|(d,v)|d*v).sum::<f64>()/total}else{self.measured};}
+    fn clear_window(&mut self){self.window.clear();self.window_time=0.;self.window_sum=0.;}
+    fn avg(&mut self,dt:f64,p:&Policy){if p.average==0.{self.clear_window();self.average=self.measured;return}self.window.push_back((dt,self.measured));self.window_time+=dt;self.window_sum+=dt*self.measured;while self.window_time>p.average{let excess=self.window_time-p.average;let Some(front)=self.window.front_mut()else{break};let remove=if front.0<=excess+1e-9{front.0}else{excess};self.window_time-=remove;self.window_sum-=remove*front.1;if remove>=front.0{self.window.pop_front();}else{front.0-=remove;break}}if self.window.is_empty(){self.clear_window()}self.average=if self.window_time>0.{self.window_sum.max(0.)/self.window_time}else{self.measured};}
     pub fn preview(&self,now:f64,bytes:u64,max_gap:f64)->Option<f64>{let (then,old)=self.last?;let dt=now-then;if dt<=0.||dt>max_gap||bytes<old{return None}Some((bytes-old) as f64*8./(dt*1000.))}
     pub fn sample(&mut self,now:f64,bytes:u64,p:&Policy,max_gap:f64,load:f64){
         let Some((then,old))=self.last.replace((now,bytes))else{return};let dt=now-then;
-        if dt<=0.||dt>max_gap||bytes<old{self.window.clear();self.measured=0.;self.average=0.;self.quiet=0.;return}
+        if dt<=0.||dt>max_gap||bytes<old{self.clear_window();self.measured=0.;self.average=0.;self.quiet=0.;return}
         self.measured=(bytes-old) as f64*8./(dt*1000.);self.avg(dt,p);
         if !p.enabled(){self.ceil=p.peak;return}
         let congested=load>=p.congestion;let idle=self.measured<=p.min as f64*p.idle;

@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize,Serialize};
-use std::{collections::{HashMap, HashSet}, fs, io::{Read, Write}, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+use std::{collections::{HashMap, HashSet}, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize,Serialize)]
 #[serde(rename_all="snake_case")]
@@ -19,16 +19,15 @@ impl Policy {
         Ok(())
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
-    pub max:u64, pub default:Policy, pub dry:bool, pub tags:HashSet<String>, pub interface:String, pub token:String,
-    pub port:u16, pub event_backend:String, pub unix_socket:String, pub max_flows:usize, pub sample:Duration, pub batch_ms:u64, pub profiles_file:String,
+    pub exclusions:HashSet<String>, pub max:u64, pub default:Policy, pub dry:bool, pub tags:HashSet<String>, pub interface:String, pub token:String,
+    pub port:u16, pub event_backend:String, pub unix_socket:String, pub max_flows:usize, pub sample:Duration, pub batch_ms:u64, 
     pub persist:bool, pub state_ttl:u64, pub socket_lookup_threshold:usize, pub metrics:bool,
     pub socket_backend:String, pub network_backend:String, pub classifier_backend:String, pub stats_backend:String,
-    pub workers:usize, pub queue_size:usize, pub max_http:usize, pub reconcile_interval:u64, pub profile_write:bool,
+    pub workers:usize, pub queue_size:usize, pub max_http:usize, pub reconcile_interval:u64,
 }
-pub const CONFIG_FILE: &str = "/config/config.json";
-pub const PROFILES_FILE: &str = "/config/profiles.json";
+
 
 // External settings use Mbps, seconds, percentages and JSON-native types.
 #[derive(Deserialize, Serialize)]
@@ -49,7 +48,6 @@ struct Settings {
     congestion_threshold: f64,
     quota_mb: u64,
     interface: String,
-    inbound_tags: Vec<String>,
     webhook_token: Option<String>,
     webhook_port: u16,
     event_backend: String,
@@ -67,7 +65,6 @@ struct Settings {
     queue_size: usize,
     max_http: usize,
     reconcile_interval: u64,
-    profile_write: bool,
     persist_state: bool,
     state_ttl: u64,
     metrics: bool,
@@ -89,7 +86,6 @@ impl Default for Settings {
         congestion_threshold: 80.0,
         quota_mb: 1000,
         interface: "auto".into(),
-        inbound_tags: vec!["DEFAULT".into()],
         webhook_token: None,
         webhook_port: 9876,
         event_backend: "unix".into(),
@@ -107,7 +103,6 @@ impl Default for Settings {
         queue_size: 8192,
         max_http: 256,
         reconcile_interval: 30,
-        profile_write: false,
         persist_state: true,
         state_ttl: 86400,
         metrics: true,
@@ -116,15 +111,8 @@ impl Default for Settings {
 fn mbps(n:u64)->Result<u64>{n.checked_mul(1000).context("speed overflow")}
 fn mb(n:u64)->Result<u64>{n.checked_mul(1_000_000).context("quota overflow")}
 impl Config {
-    pub fn load() -> Result<Self> {
-        let text = fs::read_to_string(CONFIG_FILE).with_context(|| format!("read {CONFIG_FILE}"))?;
-        Self::parse(&text).with_context(|| format!("invalid {CONFIG_FILE}"))
-    }
-    /// Only daemon startup initializes the configuration; CLI reads remain read-only.
-    pub fn initialize() -> Result<Self> {
-        initialize_at(Path::new(CONFIG_FILE)).with_context(|| format!("initialize {CONFIG_FILE}"))
-    }
-    pub(crate) fn parse(text: &str) -> Result<Self> {
+    // Production tags are derived exclusively from the managed profile map.
+    pub(crate) fn parse_managed(text: &str, tags: HashSet<String>) -> Result<Self> {
         if text.len() > 262144 { bail!("config file too large") }
         if !text.trim_start().starts_with('{') { bail!("config must be a JSON object") }
         let s: Settings = serde_json::from_str(text).context("invalid config JSON")?;
@@ -149,73 +137,23 @@ impl Config {
         if !matches!(s.classifier_backend.as_str(), "auto"|"flower"|"ebpf") { bail!("invalid classifier_backend") }
         if !matches!(s.stats_backend.as_str(), "auto"|"netlink"|"tc") { bail!("invalid stats_backend") }
         if s.classifier_backend == "ebpf" && s.network_backend == "tc" { bail!("ebpf requires native networking") }
-        let token = s.webhook_token.context("webhook_token missing; start shape to initialize")?;
+        let token = s.webhook_token.context("webhook_token missing")?;
         if token.len() < 24 || token.starts_with("REPLACE_")
             || !token.bytes().all(|b| (33..=126).contains(&b)) { bail!("set webhook_token (24+ printable ASCII characters without spaces)") }
-        let tags: HashSet<String> = s.inbound_tags.iter().map(|t| t.trim().to_owned()).collect();
-        if tags.is_empty() || tags.len() > 256 || tags.len() != s.inbound_tags.len()
-            || tags.iter().any(|t| t.is_empty() || t.starts_with("REPLACE_") || t.len() > 128) {
-            bail!("set exact, unique inbound_tags (1–256)")
-        }
-        Ok(Self { max, default, dry:s.dry_run, tags, interface:s.interface, token,
+        if tags.len() > 256 || tags.iter().any(|t| t.trim()!=t || t.is_empty() || t.len()>128 || t.chars().any(char::is_control)) { bail!("invalid profile inbound tag") }
+        if s.interface!="auto" && (s.interface.is_empty() || s.interface.split(',').any(|v| {let v=v.trim(); v.is_empty() || v.len()>15 || !v.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.:-".contains(&b))})) {bail!("invalid interface")}
+        Ok(Self { exclusions:HashSet::new(), max, default, dry:s.dry_run, tags, interface:s.interface, token,
             port:s.webhook_port, event_backend:s.event_backend, unix_socket:s.unix_socket, max_flows:s.max_flows, sample:Duration::from_millis(s.sample_interval),
-            batch_ms:s.batch_ms, profiles_file:PROFILES_FILE.into(), persist:s.persist_state,
+            batch_ms:s.batch_ms, persist:s.persist_state,
             state_ttl:s.state_ttl, socket_lookup_threshold:s.socket_lookup_threshold, metrics:s.metrics,
             socket_backend:s.socket_backend, network_backend:s.network_backend, classifier_backend:s.classifier_backend,
             stats_backend:s.stats_backend, workers:s.workers, queue_size:s.queue_size, max_http:s.max_http,
-            reconcile_interval:s.reconcile_interval, profile_write:s.profile_write })
+            reconcile_interval:s.reconcile_interval })
     }
 }
-// Linux CSPRNG; no new dependencies and no token in logs.
-fn random_hex() -> Result<String> {
-    let mut bytes = [0u8; 32];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(""))
-}
-
-fn initialize_at(path: &Path) -> Result<Config> {
-    let old = match fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    let mut value = if let Some(text) = &old {
-        if text.len() > 262144 || !text.trim_start().starts_with('{') { bail!("invalid config object or size") }
-        // Validate JSON types, unknown fields and duplicate settings before editing.
-        let settings: Settings = serde_json::from_str(text).context("invalid config JSON")?;
-        let missing = settings.webhook_token.as_deref().map_or(true, |s| s.trim().is_empty() || s == "REPLACE_WITH_RANDOM_TOKEN");
-        if !missing { return Config::parse(text) }
-        serde_json::from_str::<serde_json::Value>(text)?
-    } else {
-        serde_json::to_value(Settings::default())?
-    };
-    value["webhook_token"] = serde_json::Value::String(random_hex()?);
-    let text = serde_json::to_string_pretty(&value)? + "\n";
-    let config = Config::parse(&text)?; // Never replace an invalid existing config.
-    let parent = path.parent().context("config parent missing")?;
-    fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".config-{}.tmp", random_hex()?));
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
-        .context("config directory must be writable for initialization")?;
-    let result = (|| -> Result<()> {
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        if let Some(previous) = &old {
-            if fs::read_to_string(path)? != *previous { bail!("config changed during initialization; retry") }
-            fs::rename(&tmp, path)?;
-        } else {
-            // Atomically publish without overwriting a file created concurrently.
-            fs::hard_link(&tmp, path)?;
-            fs::remove_file(&tmp)?;
-        }
-        fs::File::open(parent)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&tmp); }
-    result?;
-    println!("config initialized; webhook token saved to {}", path.display());
-    Ok(config)
+#[cfg(test)]
+impl Config {
+    pub(crate) fn parse(text:&str)->Result<Self>{Self::parse_managed(text,HashSet::from(["DEFAULT".into()]))}
 }
 
 #[derive(Deserialize,Default)]
@@ -235,11 +173,10 @@ struct ProfileFile{#[serde(default)] inbounds:HashMap<String,Override>}
 pub type Profiles=HashMap<String,Policy>;
 pub fn parse_profiles(c:&Config,text:&str)->Result<Profiles>{
     let f:ProfileFile=serde_json::from_str(text).context("invalid profiles JSON")?;
-    if f.inbounds.keys().any(|tag|!c.tags.contains(tag)){bail!("profile tag not in inbound_tags")}
+    if f.inbounds.keys().any(|tag|!c.tags.contains(tag)){bail!("profile tag not managed")}
     let mut out:Profiles=c.tags.iter().map(|t|(t.clone(),c.default.clone())).collect();
     for (tag,p) in f.inbounds{out.insert(tag.clone(),p.apply(c.default.clone(),c.max).with_context(||format!("profile {tag}"))?);}Ok(out)
 }
-pub fn load_profiles(c:&Config)->Result<(String,Profiles)>{let text=match fs::read_to_string(&c.profiles_file){Ok(s)=>s,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>"{}".into(),Err(e)=>return Err(e.into())};if text.len()>262144{bail!("profiles file too large")};let profiles=parse_profiles(c,&text)?;Ok((text,profiles))}
 /// Distribute guaranteed rates proportionally only if requested minima exceed the root.
 pub fn reservations(minima:&[u64],max:u64)->Result<Vec<u64>>{let budget=max.saturating_sub(1);let n=minima.len() as u64;if n>budget{bail!("too many classes for root budget")};let sum:u64=minima.iter().sum();if sum<=budget{return Ok(minima.to_vec())}let extra=budget-n;let weights=sum-n;Ok(minima.iter().map(|&m|1+(((m-1) as u128*extra as u128)/weights as u128) as u64).collect())}
 #[cfg(test)] pub fn test_policy()->Policy{Policy{peak:10000,min:2000,trigger:60.,ramp:60.,recovery:30.,threshold:0.7,idle:0.2,average:0.,decay:0.5,recovery_ramp:15.,mode:ShapeMode::Adaptive,congestion:0.8,quota_bytes:100_000_000}}
@@ -247,7 +184,7 @@ pub fn reservations(minima:&[u64],max:u64)->Result<Vec<u64>>{let budget=max.satu
 
 #[cfg(test)] mod profile_tests {
     use super::*;
-    fn c()->Config {Config::parse(r#"{"webhook_token":"synthetic-unit-test-token-123","inbound_tags":["WS","FAST"],"average_window":0,"quota_mb":100,"persist_state":false,"max_flows":100}"#).unwrap()}
+    fn c()->Config {Config::parse_managed(r#"{"webhook_token":"synthetic-unit-test-token-123","average_window":0,"quota_mb":100,"persist_state":false,"max_flows":100}"#,HashSet::from(["WS".into(),"FAST".into()])).unwrap()}
     #[test] fn exact_tag_and_inheritance(){let c=c();let p=parse_profiles(&c,r#"{"inbounds":{"FAST":{"speed_client":30,"mode":"fixed"}}}"#).unwrap();assert_eq!(p["WS"],c.default);assert_eq!(p["FAST"].peak,30000);assert_eq!(p["FAST"].min,c.default.min);assert_eq!(p["FAST"].mode,ShapeMode::Fixed);assert!(parse_profiles(&c,r#"{"inbounds":{"fast":{"speed_client":30}}}"#).is_err());assert!(parse_profiles(&c,r#"{"inbounds":{"FAST":{"speed_client":101}}}"#).is_err());}
     #[test] fn budgets(){assert!(reservations(&[1000,1000,1000],3).is_err());assert_eq!(reservations(&[1000,1000],3).unwrap(),vec![1,1]);}
 }
@@ -255,7 +192,7 @@ pub fn reservations(minima:&[u64],max:u64)->Result<Vec<u64>>{let budget=max.satu
 #[cfg(test)]
 mod settings_tests {
     use super::*;
-    fn minimal() -> serde_json::Value { serde_json::json!({"webhook_token":"synthetic-unit-test-token-123","inbound_tags":["DEFAULT"]}) }
+    fn minimal() -> serde_json::Value { serde_json::json!({"webhook_token":"synthetic-unit-test-token-123"}) }
     #[test] fn defaults_and_types() {
         let c=Config::parse(&minimal().to_string()).unwrap();
         assert_eq!(c.max,100000); assert_eq!(c.default.peak,10000); assert_eq!(c.default.min,2000);
@@ -266,9 +203,9 @@ mod settings_tests {
         let mut v=minimal(); v["max_limit"]=200.into(); v["speed_client"]=30.into(); v["webhook_port"]=9988.into();
         v["event_backend"]="http".into(); v["unix_socket"]="@shape-test".into();
         v["dry_run"]=false.into(); v["network_backend"]="tc".into(); v["socket_backend"]="ss".into();
-        v["stats_backend"]="tc".into(); v["workers"]=4.into(); v["profile_write"]=true.into();
+        v["stats_backend"]="tc".into(); v["workers"]=4.into();
         let c=Config::parse(&v.to_string()).unwrap(); assert_eq!(c.default.peak,30000); assert_eq!(c.port,9988); assert_eq!(c.event_backend,"http"); assert_eq!(c.unix_socket,"@shape-test");
-        assert!(!c.dry && c.profile_write); assert_eq!(c.workers,4); assert_eq!(c.network_backend,"tc");
+        assert!(!c.dry); assert_eq!(c.workers,4); assert_eq!(c.network_backend,"tc");
         assert_eq!(c.socket_backend,"ss"); assert_eq!(c.stats_backend,"tc");
     }
     #[test] fn rejects_invalid() {
@@ -280,35 +217,3 @@ mod settings_tests {
     }
 }
 
-#[cfg(test)]
-mod initialization_tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    struct Temp(std::path::PathBuf);
-    impl Temp { fn new()->Self { let p=std::env::temp_dir().join(format!("shape-config-{}",random_hex().unwrap())); fs::create_dir(&p).unwrap(); Self(p) } }
-    impl Drop for Temp { fn drop(&mut self){let _=fs::remove_dir_all(&self.0);} }
-    #[test] fn creates_private_defaults_and_preserves_token(){
-        let d=Temp::new(); let p=d.0.join("config.json");
-        let c=initialize_at(&p).unwrap(); let original=fs::read_to_string(&p).unwrap();
-        assert_eq!(c.token.len(),64); assert!(c.token.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(c.dry && c.tags.contains("DEFAULT"));
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777,0o600);
-        assert_eq!(initialize_at(&p).unwrap().token,c.token);
-        assert_eq!(fs::read_to_string(&p).unwrap(),original);
-    }
-    #[test] fn fills_only_missing_token(){
-        let d=Temp::new(); let p=d.0.join("config.json");
-        for input in [r#"{"speed_client":30,"inbound_tags":["REALITY"]}"#,r#"{"webhook_token":"","speed_client":30,"inbound_tags":["REALITY"]}"#,r#"{"webhook_token":null,"speed_client":30,"inbound_tags":["REALITY"]}"#,r#"{"webhook_token":"REPLACE_WITH_RANDOM_TOKEN","speed_client":30,"inbound_tags":["REALITY"]}"#] {
-            fs::write(&p,input).unwrap(); let c=initialize_at(&p).unwrap();
-            let mut expected:serde_json::Value=serde_json::from_str(input).unwrap(); expected["webhook_token"]=c.token.into();
-            let actual:serde_json::Value=serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-            assert_eq!(actual,expected); assert_eq!(c.default.peak,30000);
-        }
-    }
-    #[test] fn rejects_without_rewriting(){
-        let d=Temp::new(); let p=d.0.join("config.json");
-        for input in ["{",r#"{"webhook_token":"short"}"#,r#"{"speed_client":999}"#,r#"{"typo":true}"#,r#"{"webhook_token":1}"#,r#"{"webhook_token":null,"webhook_token":""}"#] {
-            fs::write(&p,input).unwrap(); assert!(initialize_at(&p).is_err()); assert_eq!(fs::read_to_string(&p).unwrap(),input);
-        }
-    }
-}

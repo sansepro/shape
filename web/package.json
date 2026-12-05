@@ -1,0 +1,20 @@
+{
+  "name": "shape-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "svelte": "^5.0.0",
+    "lucide-svelte": "^0.468.0",
+    "@fontsource-variable/onest": "^5.1.0",
+    "@fontsource-variable/unbounded": "^5.1.0",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0",
+    "@sveltejs/vite-plugin-svelte": "^5.0.0"
+  }
+}

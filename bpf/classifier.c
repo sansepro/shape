@@ -22,6 +22,7 @@ static __always_inline __u32 lookup(struct __sk_buff *skb){
         #pragma unroll
         for(int i=0;i<6;i++) {
             if(proto==6) break;
+            if(proto!=0 && proto!=43 && proto!=60 && proto!=44 && proto!=51) return 0;
             __u8 ext[8]={}; if(read_net(skb,off,ext,8)<0) return 0;
             if(proto==0||proto==43||proto==60) off+=(ext[1]+1)*8;
             else if(proto==44){if(ext[2]||(ext[3]&0xf8))return 0;off+=8;}

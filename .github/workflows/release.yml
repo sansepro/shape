@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   image:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [agent, controller]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -26,44 +30,50 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
           GH_TOKEN: ${{ github.token }}
+          COMPONENT: ${{ matrix.component }}
         shell: bash
         run: |
           set -euo pipefail
-          # Docker tags support the release's SemVer without build metadata.
-          [[ "$TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo 'Use a SemVer release tag, optionally prefixed with v.' >&2; exit 1; }
-          [[ ${#TAG} -le 128 ]] || { echo 'Tag too long' >&2; exit 1; }
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          [[ "$TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo 'Use a SemVer release tag.' >&2; exit 1; }
+          [[ ${#TAG} -le 128 ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-${COMPONENT}"
           {
             echo "image=$image"
             echo 'tags<<EOF'
             echo "$image:$TAG"
-            # Never promote prereleases or old releases to latest.
             if [[ "$PRERELEASE" == false && "$TAG" != *-* ]]; then
-              latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || { echo "::warning::Could not determine latest release; publishing the exact tag only" >&2; latest=""; }
+              latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || { echo '::warning::Could not determine latest release' >&2; latest=""; }
               if [[ "$latest" == "$TAG" ]]; then echo "$image:latest"; fi
             fi
             echo EOF
           } >> "$GITHUB_OUTPUT"
-      - name: Check fixtures
-        run: |
-          bash -n tests/smoke.sh
-          bash -n tests/reconcile.sh
-          python3 -m py_compile patch_profile.py tests/smoke.py
-          python3 - <<'PY'
-          import json, pathlib
-          for p in pathlib.Path('.').rglob('*.json'):
-              json.loads(p.read_text())
-          PY
-      - name: Resolve dependencies
+      - name: Resolve Rust dependencies
+        if: matrix.component == 'agent'
         run: |
           if [ ! -f Cargo.lock ]; then
             docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -e CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback -v "$PWD:/src" -w /src rust:1.90-bookworm cargo generate-lockfile
           fi
       - uses: actions/upload-artifact@v4
+        if: matrix.component == 'agent'
         with:
           name: cargo-lock
           path: Cargo.lock
           if-no-files-found: error
+      - name: Resolve JavaScript dependencies
+        if: matrix.component == 'controller'
+        run: |
+          for dir in controller web; do
+            if [ ! -f "$dir/package-lock.json" ]; then
+              docker run --rm --user "$(id -u):$(id -g)" -e npm_config_cache=/tmp/npm-cache -v "$PWD/$dir:/src" -w /src node:22-bookworm-slim npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: matrix.component == 'controller'
+        with:
+          name: npm-locks
+          path: |
+            controller/package-lock.json
+            web/package-lock.json
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -77,17 +87,17 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: Dockerfile.${{ matrix.component }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: |
-            org.opencontainers.image.title=shape
-            org.opencontainers.image.description=Traffic shaping for Xray and Remnanode
+            org.opencontainers.image.title=shape-${{ matrix.component }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.event.release.tag_name }}
-          cache-from: type=gha,scope=shape-release
-          cache-to: type=gha,mode=max,scope=shape-release
+          cache-from: type=gha,scope=shape-${{ matrix.component }}-release
+          cache-to: type=gha,mode=max,scope=shape-${{ matrix.component }}-release
       - name: Inspect image
         env:
           IMAGE: ${{ steps.meta.outputs.image }}

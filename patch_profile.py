@@ -9,21 +9,19 @@ import re
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('input', type=Path)
 p.add_argument('output', type=Path)
-p.add_argument('--config', type=Path, default=Path('shape-config/config.json'))
+p.add_argument('--rule', type=Path, required=True, help='routing rule copied from Controller')
 args = p.parse_args()
 try:
-    settings = json.loads(args.config.read_text())
-    secret = settings['webhook_token']
-    port = settings.get('webhook_port', 9876)
-    backend = settings.get('event_backend', 'unix')
-    name = settings.get('unix_socket', '@shape')
+    rule = json.loads(args.rule.read_text())
+    webhook = rule['webhook']
+    secret = webhook['headers']['X-API-Key']
+    url = webhook['url']
 except (OSError, ValueError, KeyError, TypeError) as e:
-    sys.exit(f'Cannot read shape config: {e}')
-if not isinstance(secret, str) or len(secret) < 24 or secret.startswith('REPLACE_') or not all(33 <= ord(c) <= 126 for c in secret) or type(port) is not int or not 1 <= port <= 65535:
-    sys.exit('Set valid webhook_token and webhook_port in config.json')
-if backend not in ('unix', 'http') or not isinstance(name, str) or not re.fullmatch(r'@[a-zA-Z0-9_.-]{1,107}', name):
-    sys.exit('Set event_backend (unix/http) and a valid abstract unix_socket in config.json')
-url = f'{name}:/api/connection' if backend == 'unix' else f'http://127.0.0.1:{port}/api/connection'
+    sys.exit(f'Cannot read Controller rule: {e}')
+if (not isinstance(secret, str) or len(secret) < 24 or not all(33 <= ord(c) <= 126 for c in secret)
+        or not isinstance(url, str) or not re.fullmatch(r'@[a-zA-Z0-9_.-]{1,107}:/api/connection|http://127\.0\.0\.1:[1-9][0-9]{0,4}/api/connection', url)
+        or webhook != {'url': url, 'deduplication': 0, 'headers': {'X-API-Key': secret}}):
+    sys.exit('Invalid Controller webhook rule')
 if args.input.resolve() == args.output.resolve() or args.output.exists():
     sys.exit('Choose a new output file; original profile is preserved')
 config = json.loads(args.input.read_text())
@@ -35,12 +33,8 @@ webhook = {'url': url, 'deduplication': 0, 'headers': {'X-API-Key': secret}}
 existing = []
 for i, rule in enumerate(rules):
     old = rule.get('webhook')
-    # Only migrate a recognizable shape webhook with the same secret and deduplication.
     if old and old != webhook:
-        known = (old == {**webhook, 'url': f'http://127.0.0.1:{port}/api/connection'}
-                 or old == {**webhook, 'url': f'{name}:/api/connection'})
-        if not known:
-            existing.append(i)
+        existing.append(i)
 if existing:
     sys.exit(f'Existing webhooks at rule indices {existing}; refusing to overwrite. Manual integration required.')
 # A catch-all may suppress the second IP lookup pass in IPIfNonMatch.

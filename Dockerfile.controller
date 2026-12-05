@@ -1,0 +1,23 @@
+FROM node:22-bookworm-slim AS web-build
+WORKDIR /src/web
+COPY web/package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+COPY web ./
+COPY shared /src/shared
+RUN node --test tests/*.test.js && npm run build
+
+FROM node:22-bookworm-slim
+LABEL org.opencontainers.image.title="shape-controller"
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates util-linux && rm -rf /var/lib/apt/lists/* && mkdir -p /app/controller /data && chown node:node /data
+WORKDIR /app/controller
+COPY controller/package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi
+COPY controller ./
+COPY shared /app/shared
+COPY protocol /app/protocol
+RUN npm test
+COPY --from=web-build /src/web/dist /app/web/dist
+USER node
+ENV NODE_ENV=production
+EXPOSE 8080 9443
+ENTRYPOINT ["flock","-n","-F","/data/controller.lock","node","server.js"]

@@ -11,10 +11,11 @@ mkdir -p "$work/data" "$work/config"
 cat > "$work/config/config.json" <<JSON
 {"webhook_token":"synthetic-ownership-token-not-production","event_backend":"unix","unix_socket":"@shape","inbound_tags":["DEFAULT"],"dry_run":false,"network_backend":"$backend","classifier_backend":"flower","reconcile_interval":0,"persist_state":false}
 JSON
+python3 tests/make-cache.py "$work/config/config.json" "$work/config/profiles.json" "$work/data/configuration.json"
 # Two passes: clean shutdown and abrupt termination followed by journal recovery.
-docker build -t shape:ownership .
+docker build -f Dockerfile.agent -t shape:ownership .
 docker network create "$net" >/dev/null
-start_shape(){ docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -v "$work/config:/config:ro" shape:ownership >/dev/null; for _ in $(seq 1 30);do if docker exec "$sidecar" shape health >/dev/null 2>&1;then return;fi;sleep 1;done;docker logs "$sidecar";return 1; }
+start_shape(){ docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -e SHAPE_CONTROLLER_URL=https://127.0.0.1:1 shape:ownership >/dev/null; for _ in $(seq 1 30);do if docker exec "$sidecar" shape health >/dev/null 2>&1;then return;fi;sleep 1;done;docker logs "$sidecar";return 1; }
 inspect(){ docker run --rm --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN --entrypoint tc shape:ownership -j filter show dev eth0 ingress; }
 verify_filters(){ python3 -c 'import json,sys; a=json.load(sys.stdin); handles={int(str(x.get("options",{}).get("handle",x.get("handle",0))),0) for x in a if x.get("pref")==49150}; assert 0x7fff0010 in handles, a; assert (len(handles-{0,0x7fff0010})>0)==(sys.argv[1]=="before"),a' "$1"; }
 for mode in graceful crash;do

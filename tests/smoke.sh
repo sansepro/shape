@@ -16,7 +16,7 @@ cleanup(){ docker rm -f "$client" "$sidecar" "$target" >/dev/null 2>&1 || true; 
 trap cleanup EXIT
 mkdir -p "$work/data" "$work/config"
 printf '%s\n' '{"inbounds":{"WS_ADAPT":{"mode":"adaptive","shape":4,"ramp":4,"average_window":2},"WS_FIXED":{"mode":"fixed","speed_client":5}}}' > "$work/config/profiles.json"
-docker build -t shape:smoke .
+docker build -f Dockerfile.agent -t shape:smoke .
 docker network create "$net" >/dev/null
 docker run -d --name "$target" --network "$net" --network-alias shape-smoke-target -v "$PWD/tests/smoke.py:/smoke.py:ro" python:3.12-alpine python /smoke.py server >/dev/null
 cat > "$work/config/config.json" <<JSON
@@ -41,7 +41,8 @@ cat > "$work/config/config.json" <<JSON
   "persist_state": false
 }
 JSON
-docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN "${caps[@]}" --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -v "$work/config:/config:ro" shape:smoke >/dev/null
+python3 tests/make-cache.py "$work/config/config.json" "$work/config/profiles.json" "$work/data/configuration.json"
+docker run -d --name "$sidecar" --network "container:$target" --cap-drop ALL --cap-add NET_ADMIN "${caps[@]}" --security-opt no-new-privileges:true --read-only -v "$work/data:/data" -e SHAPE_CONTROLLER_URL=https://127.0.0.1:1 shape:smoke >/dev/null
 ok=false
 for _ in $(seq 1 30);do if docker exec "$sidecar" shape --health >/dev/null 2>&1;then ok=true;break;fi;sleep 1;done
 if [[ "$ok" != true ]]; then docker logs "$sidecar";exit 1;fi

@@ -2,181 +2,271 @@
 
 # shape
 
-**Шейпинг трафика Xray / Remnanode по аккаунтам**
+**Управление скоростью TCP-аккаунтов Xray и Remnanode**
 
-[![Release](https://img.shields.io/badge/GitHub-Releases-24292f?style=flat-square)](https://github.com/sansepro/shape/releases)
-[![Build](https://github.com/sansepro/shape/actions/workflows/release.yml/badge.svg)](https://github.com/sansepro/shape/actions/workflows/release.yml)
-[![GHCR](https://img.shields.io/badge/GHCR-shape-24292f?style=flat-square)](https://github.com/sansepro/shape/pkgs/container/shape)
+Controller · Agent · HTB/IFB · Rust · gRPC
 
-Rust · HTB / IFB · Netlink · Unix Socket
+[![Release](https://img.shields.io/github/v/release/sansepro/shape?style=flat-square)](https://github.com/sansepro/shape/releases) [![Build](https://img.shields.io/github/actions/workflow/status/sansepro/shape/release.yml?style=flat-square)](https://github.com/sansepro/shape/actions)
 
-[Установка](#установка) · [Настройки](#настройки) · [Управление](#управление) · [Документация](#документация)
+[Установка](#установка-controller) · [Агент](#подключение-agent) · [Обновление](#обновление) · [Конфигурация](docs/configuration.md) · [Мониторинг](docs/monitoring.md) · [Диагностика](docs/diagnostics.md)
 
 </div>
 
-- Общий лимит канала и лимиты аккаунтов по входам Xray, отдельно для загрузки и отдачи.
-- Пять режимов шейпинга, горячая загрузка профилей.
-- Русскоязычный TUI, локальный API, Prometheus и Grafana.
+## Возможности
 
-## Установка
+- Центральная панель управления: агенты, наборы настроек, переиспользуемые профили, исключения email и статистика.
+- Ограничение TCP-трафика отдельно для каждой пары `Inbound Tag + email` на агенте; общая скорость для соединений одного аккаунта в пределах входа.
+- Fixed, Adaptive, Congestion, Hybrid, Quota; плавное снижение и восстановление скорости.
+- Нативные RTNETLINK/SOCK_DIAG, Flower или опциональный eBPF; резервные `tc` и `ss` в режимах `auto`.
+- Горячее применение ревизий, автономная работа агента при потере Controller, удаление только принадлежащих shape сетевых правил.
+- Один HTTPS-домен для Web UI, регистрации и gRPC. Нет публичного порта 9443 и входящих управляющих портов Agent.
+- Protobuf-телеметрия, дельты полей аккаунтов по подписке, SSE в панели, история за 24 часа в SQLite.
+- Учётная запись администратора, TOTP 2FA с QR-кодом и резервными кодами.
 
-Linux, Docker Compose, Xray с поддержкой Unix webhook. Ядро: HTB, IFB, Flower, mirred, fq_codel.
+## Архитектура
 
-### 1. Docker Compose
+```text
+                      https://shape.example.com:443
+                               │
+Браузер ── HTTPS / SSE ────────┤ Nginx / Caddy
+Agent A ── gRPC / HTTP/2 ──────┤       │
+Agent B ── gRPC / HTTP/2 ──────┘       ├── HTTP :8080 ── Controller / Web UI
+                                      └── h2c :9443 ─── Controller / gRPC
+                                                               │
+                                                             SQLite
 
-Добавьте сервис в существующий Compose с `remnanode`.
+На каждом узле:  Xray ── Unix Socket @shape ── Agent ── HTB/IFB
+```
+
+Контроллер не находится на пути пользовательского трафика. Agent самостоятельно классифицирует сокеты и применяет последнюю подтверждённую конфигурацию. Прокси завершает публичный TLS. Agent проверяет сертификат HTTPS-домена и доказывает владение своим приватным ключом подписанием одноразового запроса Controller; прокси не передаёт доверенные клиентские идентификаторы. Участок прокси → Controller использует приватную сеть (HTTP/h2c), а не сквозной mTLS.
+
+## Установка Controller
+
+Требования: Linux, Docker Compose, DNS-запись, HTTPS-сертификат и reverse proxy с HTTP/2 и поддержкой gRPC. Оба внутренних порта Controller доступны только на loopback хоста (или в закрытой Docker-сети прокси).
+
+Скопируйте [examples/compose.controller.yml](examples/compose.controller.yml) в `compose.yml`:
 
 ```yaml
 services:
-  shape:
-    image: ghcr.io/sansepro/shape:latest
-    container_name: shape
+  shape-controller:
+    image: ghcr.io/sansepro/shape-controller:latest
+    container_name: shape-controller
     restart: unless-stopped
-    network_mode: "service:remnanode"
-    depends_on:
-      remnanode:
-        condition: service_started
-        restart: true
-    cap_drop:
-      - ALL
-    cap_add:
-      - NET_ADMIN
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9443:9443"
     volumes:
-      - ./shape-data:/data
-      - ./shape-config:/config:rw
+      - controller-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=32m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+volumes:
+  controller-data:
+```
+
+```bash
+docker compose up -d
+docker logs shape-controller
+```
+
+### Caddy
+
+Готовый [Caddyfile](examples/proxy/Caddyfile) для обычного Caddy, без дополнительных L4-модулей:
+
+```caddyfile
+shape.example.com {
+    @agent path /shape.v1.Control/Connect
+    handle @agent {
+        reverse_proxy h2c://127.0.0.1:9443
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8080
+    }
+}
+```
+
+### Nginx
+
+В существующем HTTPS `server {}` включите HTTP/2 (`http2 on;` для Nginx >= 1.25.1, либо `listen 443 ssl http2;` для старых версий). Добавьте содержимое [examples/proxy/nginx.conf](examples/proxy/nginx.conf). Основные маршруты:
+
+```nginx
+location = /shape.v1.Control/Connect {
+    grpc_pass grpc://127.0.0.1:9443;
+    grpc_connect_timeout 10s;
+    grpc_read_timeout 240s;
+    grpc_send_timeout 240s;
+    client_body_timeout 240s;
+    client_max_body_size 0;
+}
+location = /api/events {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 60s;
+}
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Проверить `nginx -t` перед перезагрузкой. Если прокси работает в Docker, используйте общую **приватную** сеть и адреса `shape-controller:8080` / `shape-controller:9443` вместо `127.0.0.1`; не публикуйте порты Controller наружу. Не используйте этот h2c-участок через недоверенную сеть. CDN должен поддерживать длительный двунаправленный gRPC и SSE; иначе используйте DNS без проксирования.
+
+Документация прокси: [Nginx gRPC](https://nginx.org/en/docs/http/ngx_http_grpc_module.html), [Caddy reverse_proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
+
+### Первичная настройка
+
+1. Откройте HTTPS-домен панели. Создайте администратора: логин, пароль не короче 16 байт, подтверждение и код `First setup code` из логов.
+2. В «Настройки» задайте общий канал, технические параметры и политику по умолчанию. Оставьте `dry_run: true` до проверки классификации.
+3. Создайте агент, выберите набор настроек; в профилях агента укажите точный Inbound Tag и профиль Controller либо наследование.
+4. При необходимости добавьте глобальные или групповые исключения email. Общий webhook token наследуется агентами, индивидуальный меняется внутри агента.
+
+Код установки действует до завершения первичной регистрации или перезапуска Controller. Адрес gRPC отдельно вводить не нужно.
+
+## Подключение Agent
+
+В панели откройте «Агенты → Подключение». Скачайте сгенерированный Compose. Пример сервиса для действующего Compose Remnanode:
+
+```yaml
+services:
+  shape-agent:
+    image: ghcr.io/sansepro/shape-agent:latest
+    container_name: shape-agent
+    restart: unless-stopped
+    network_mode: "service:remnanode"
+    environment:
+      SHAPE_CONTROLLER_URL: "https://shape.example.com"
+      SHAPE_REGISTRATION_TOKEN: "REGISTRATION_TOKEN"
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes:
+      - ./shape-data:/data
     stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
-      test: ["CMD", "/usr/local/bin/shape", "--health"]
+      test: ["CMD", "shape", "health"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 30s
 ```
 
 ```bash
-docker compose up -d shape
+docker compose up -d shape-agent
 ```
 
-### 2. Конфигурация
+Agent и Xray должны быть в одном сетевом пространстве. Если Remnanode использует `network_mode: host`, можно использовать `network_mode: host` и для Agent. У Agent с `NET_ADMIN` при host networking есть доступ к интерфейсам хоста. Вариант `service:remnanode` требует тот же Compose-проект. Не запускайте два shape-агента в одном network namespace.
 
-При первом запуске создаётся `shape-config/config.json` с правами `0600` и случайным токеном. `.env` не нужен. Если токен отсутствует, пуст или равен `null`, он генерируется автоматически; действующий токен сохраняется.
+После успешной регистрации удалите `SHAPE_REGISTRATION_TOKEN` из Compose. Идентичность и приватный ключ остаются в индивидуальном каталоге `shape-data`. Не удаляйте его при обновлении. Для HTTPS на частном CA укажите `SHAPE_CONTROLLER_CA` и смонтируйте PEM-файл доверенного CA. Проверка TLS обязательна.
 
-```bash
-sudo cat shape-config/config.json
-```
+### Правило Xray
 
-Укажите реальные теги Xray в `inbound_tags`. Пока оставьте `"dry_run": true`.
-
-### 3. Xray
-
-Добавьте в конец массива `routing.rules`:
+Скопируйте готовое правило из панели; для стандартного Unix Socket оно выглядит так:
 
 ```json
 {
   "network": "tcp,udp",
   "webhook": {
     "url": "@shape:/api/connection",
-    "headers": {
-      "X-API-Key": "webhook_token"
-    },
+    "headers": {"X-API-Key": "WEBHOOK_TOKEN"},
     "deduplication": 0
   },
   "outboundTag": "DIRECT"
 }
 ```
 
-Замените `webhook_token` значением из `config.json`. `DIRECT` должен существовать в `outbounds` и быть нужным маршрутом по умолчанию.
+Добавьте в конец `routing.rules`, если `DIRECT` — существующий нужный outbound по умолчанию. Xray использует первое совпавшее правило; для более ранних правил добавьте webhook, не меняя маршрутизацию. При `IPIfNonMatch` проверьте влияние завершающего правила. Нативный UDP не классифицируется, но события разных аккаунтов на общем сокете помогают сохранять fail-open.
 
-> [!IMPORTANT]
-> Xray выбирает первое подходящее правило. Добавьте webhook и в более ранние правила, если они обслуживают управляемый трафик, сохраняя их маршруты. Catch-all может изменить поведение `IPIfNonMatch`.
+Переподключите клиентов. Проверьте совпадение применённой и требуемой ревизий, появление аккаунтов, корректность сопоставления TCP. Только затем отключите `dry_run`.
 
-### 4. Проверка и включение
+## Производительность и диагностика
 
-Примените профиль Xray, перезапустите shape и переподключите клиента.
+| Данные | Интервал / хранение |
+|---|---|
+| Сводка Agent | 2 с |
+| Inbound | 6 с |
+| Аккаунты | 2 с при подписке; сбор также по локальному CLI |
+| Heartbeat | 10 с |
+| SSE панели | Объединённые обновления каждые 2 с; polling при недоступности SSE |
+| Графики | 24 ч минутных агрегатов, последние 15 мин исходных замеров |
+| SQLite | Пакетная запись истории раз в минуту и при штатной остановке |
 
-```bash
-docker restart shape
-docker exec shape shape status
-docker exec -it shape shape top
-```
+Подписка на аккаунты истекает через 12 с. Снимок ограничен 4096 аккаунтами, далее применяются дельты изменившихся полей. Поиск и страницы аккаунтов обрабатываются Controller. История не содержит email и IP. При аварийном выключении возможно потерять последние несохранённые замеры (обычно до минуты). Данные о скорости относятся к управляемому трафику, CPU хоста и процесса отображаются раздельно.
 
-Если соединения регистрируются (`mapped` растёт, видны аккаунты), установите `"dry_run": false`, снова перезапустите shape и переподключите клиента.
-
-## Настройки
-
-Основные параметры `shape-config/config.json`:
-
-| Поле | По умолчанию | Назначение |
-| --- | ---: | --- |
-| `max_limit` | 100 | Лимит канала, Мбит/с на направление |
-| `speed_client` | 10 | Максимум аккаунта, Мбит/с |
-| `speed_client_min` | 2 | Потолок после снижения, Мбит/с |
-| `mode` | `adaptive` | Режим шейпинга |
-| `shape` / `ramp` / `recovery` | 60 / 60 / 30 | Нагрузка / снижение / простой, с |
-| `threshold` | 70 | Порог нагрузки, % |
-| `inbound_tags` | `["DEFAULT"]` | Управляемые входы |
-| `dry_run` | `true` | Проверка без ограничения |
-
-Необязательный `shape-config/profiles.json` переопределяет параметры по входам:
-
-```json
-{
-  "inbounds": {
-    "FAST": {
-      "mode": "fixed",
-      "speed_client": 30,
-      "speed_client_min": 5
-    }
-  }
-}
-```
-
-`FAST` должен быть в `inbound_tags`. Профили перечитываются автоматически; для изменения `config.json` нужен рестарт.
-
-[Все параметры и режимы](docs/configuration.md) · [Пример config.json](examples/shape-config/config.json)
-
-## Управление
+Agent дедуплицирует одинаковые события в пределах одного пакета, использует один SOCK_DIAG-сокет для точных запросов пакета, проверяет актуальный kernel cookie, переиспользует результаты внутри пакета и сохраняет периодические полные снимки. Небезопасного кэша TCP tuple между пакетами нет. Сверка классов и qdisc индексирована. Состояние адаптивного алгоритма и правила владения TC сохраняются; eBPF остаётся опциональным, изменения производительности требуют испытаний на реальном ядре.
 
 ```bash
-docker exec -it shape shape top
+docker exec shape-agent shape status
+docker exec shape-agent shape users
+docker exec shape-agent shape check
+docker stats shape-agent remnanode
 ```
 
-Русский TUI: обзор, входы, аккаунты с email, диагностика и таблицы профилей. `1–5` — вкладки, `/` — поиск, `Enter` — подробности, `?` — помощь, `Q` — выход.
+[Мониторинг, Prometheus и CLI](docs/monitoring.md) · [Проверка скорости и сетевые тесты](docs/diagnostics.md) · [Параметры алгоритмов](docs/configuration.md).
 
-```bash
-docker exec shape shape status
-docker exec shape shape check
-docker exec shape shape reload
-```
+## Безопасность
+
+- TLS на публичном HTTPS-прокси, одноразовые подписываемые запросы gRPC (ECDSA P-256 для штатного ключа Agent), проверка зарегистрированного сертификата и его срока действия, отзыв доступа на Controller.
+- Одноразовый токен регистрации (24 ч), привязка к CSR, приватный ключ не покидает Agent. Перевыпуск сертификата отзывает старую регистрацию. Автопродление клиентского сертификата (365 дней) пока не реализовано.
+- Администратор: scrypt, защищённая cookie, Origin/CSRF, ограничение попыток, 2FA TOTP. Страница `/user` позволяет изменить логин, пароль и фактор; при включении TOTP сохраняйте резервные коды. QR генерируется локально.
+- Ограничивайте доступ к `/data`: там ключи, сертификаты, настройки, секрет TOTP и регистрационные данные. Резервируйте volume Controller целиком после остановки.
+- При отзыве Agent продолжает автономное управление локальным трафиком; отзыв прекращает доступ к Controller, но не является удалённой командой остановки шейпинга.
 
 ## Обновление
 
-> [!WARNING]
-> При переходе со старой версии без меток владения TC сначала проверьте [сетевые правила](docs/diagnostics.md#владение-сетевыми-правилами): старая очистка могла затронуть чужие фильтры.
+> [!IMPORTANT]
+> Протокол gRPC изменён. Обновляйте оба образа из одного архива. Старые агенты не подключатся к новому Controller, но продолжат локальную работу по кэшированной конфигурации. Существующие действующие ключи и сертификаты сохраняются; повторная регистрация не нужна при сохранении того же HTTPS-домена и обоих volume. Сохраните резервную копию до обновления.
+
+1. Настройте gRPC-маршрут и SSE в HTTPS reverse proxy. Измените Controller Compose: публикация `9443` только на loopback или приватной сети.
+2. Соберите оба образа. Для локальной сборки в Compose замените `image` и добавьте `pull_policy: never`.
 
 ```bash
-docker compose pull shape
-docker compose up -d --force-recreate --no-deps shape
+docker build --no-cache --pull -f Dockerfile.controller -t shape-controller:local .
+docker build --no-cache --pull -f Dockerfile.agent -t shape-agent:local .
 ```
 
-При переходе с HTTP обновите URL webhook на `@shape:/api/connection` или явно выберите `"event_backend": "http"`. [Подробнее о транспорте](docs/configuration.md#приём-событий).
+3. Обновите Controller, затем каждый Agent. Оставьте `SHAPE_CONTROLLER_URL` равным существующему HTTPS-домену панели. Старое поле `grpc_url` в идентичности больше не используется для подключения.
 
-## Документация
+```bash
+# На сервере Controller
+docker compose up -d --force-recreate --no-deps shape-controller
+# На каждом узле Agent
+docker compose up -d --force-recreate --no-deps shape-agent
+```
 
-| Раздел | Содержание |
-| --- | --- |
-| [Конфигурация](docs/configuration.md) | Все 37 параметров, профили, режимы, транспорты |
-| [Мониторинг](docs/monitoring.md) | TUI, CLI, API, Prometheus, Grafana |
-| [Диагностика](docs/diagnostics.md) | Ошибки, сетевые backend, локальная сборка, безопасность |
-| [Nginx](examples/nginx/README.md) | Необязательный пример WebSocket |
+4. Убедитесь, что все агенты в сети, ревизии совпадают, графики заполняются и новые лимиты реально применяются. Закройте публичный 9443 в firewall, если он был открыт.
 
-> [!NOTE]
-> shape ограничивает распознанные TCP-соединения. Нативный UDP/QUIC не поддерживается. Неопознанный трафик проходит без ограничения (fail-open). Изолированная bridge-сеть предпочтительна; `NET_ADMIN` в host network затрагивает сеть хоста. [Ограничения](docs/diagnostics.md#границы-применения).
+Не удаляйте `shape-data`, `controller-data` и журнал владения TC. Для миграции с ранней PostgreSQL-версии автоматического импорта нет; сохраните её отдельно и следуйте [диагностике](docs/diagnostics.md).
+
+## Ограничения
+
+TCP с однозначным соответствием аккаунту и физическому сокету. Нативный UDP/QUIC, loopback и общий сокет нескольких аккаунтов не шейпируются. Лимиты независимы между агентами и Inbound Tag. При отказе Controller действует последняя конфигурация; при невозможности восстановить собственные TC-правила Agent выполняет fail-open очистку и завершается. Исключение shape не отменяет ограничения Xray, сети и других приложений.
+
+## Разработка и релизы
+
+```bash
+node --test controller/*.test.js web/tests/*.test.js
+# Rust-тесты, Svelte build и сборка BPF выполняются в Dockerfile
+```
+
+Сетевые тесты в `tests/` требуют Docker и поддержки IFB/HTB. Образы `ghcr.io/sansepro/shape-controller` и `ghcr.io/sansepro/shape-agent` публикуются через GitHub Release; `latest` — актуальный стабильный релиз. Не считайте изменения подтверждённым приростом производительности до нагрузочных испытаний.

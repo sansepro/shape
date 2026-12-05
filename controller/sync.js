@@ -1,0 +1,4 @@
+// One in-flight revision per stream. A failed revision is retried, not treated as delivered.
+export function shouldSend(l,revision,now=Date.now(),force=false){if(!l.ready||l.applied===revision)return false;if(l.inflight&&now-l.sentAt<190000)return false;return force||l.sent!==revision||now>=(l.retryAt||0)}
+export function sent(l,revision,now=Date.now()){l.sent=revision;l.inflight=revision;l.sentAt=now;}
+export function acknowledge(l,msg,desired,now=Date.now()){const applied=Number(msg.applied_revision),result=Number(msg.result_revision);if(Number.isSafeInteger(applied)&&applied>=0&&applied<=desired)l.applied=applied;if(result&&result===l.inflight){l.inflight=0;if(msg.success&&l.applied===result){l.error=null;l.retryAt=0}else{l.error=String(msg.error||'Ревизия не применена').slice(0,1024);l.retryAt=now+10000}}if(l.applied===desired){l.error=null;l.retryAt=0;if(l.inflight===desired)l.inflight=0}}

@@ -1,0 +1,23 @@
+services:
+  shape-controller:
+    image: ghcr.io/sansepro/shape-controller:latest
+    container_name: shape-controller
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9443:9443"
+    volumes:
+      - controller-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=32m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  controller-data:

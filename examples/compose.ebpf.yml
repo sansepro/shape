@@ -1,6 +1,6 @@
 # Optional; requires Linux >=5.8 and Docker/runc support for CAP_BPF.
 services:
-  shape:
+  shape-agent:
     cap_add:
       - NET_ADMIN
       - BPF

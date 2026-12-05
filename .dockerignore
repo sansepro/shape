@@ -10,4 +10,11 @@ tests
 __pycache__
 shape-config
 shape-data
+controller-data
 data
+tls
+**/node_modules
+web/dist
+**/*.pem
+**/*.key
+**/*.secret

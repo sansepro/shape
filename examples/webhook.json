@@ -2,9 +2,7 @@
   "network": "tcp,udp",
   "webhook": {
     "url": "@shape:/api/connection",
-    "headers": {
-      "X-API-Key": "webhook_token"
-    },
+    "headers": {"X-API-Key": "WEBHOOK_TOKEN"},
     "deduplication": 0
   },
   "outboundTag": "DIRECT"

@@ -1,9 +1,10 @@
 FROM rust:1.90-bookworm AS build
-RUN apt-get update && apt-get install -y --no-install-recommends clang libbpf-dev linux-libc-dev gcc libc6-dev pkg-config && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends clang libbpf-dev linux-libc-dev gcc libc6-dev pkg-config protobuf-compiler && rm -rf /var/lib/apt/lists/*
 ENV CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
 WORKDIR /src
-COPY Cargo.* ./
+COPY Cargo.* build.rs ./
 COPY src ./src
+COPY protocol ./protocol
 COPY bpf ./bpf
 RUN clang -O2 -g -target bpf -I/usr/include/$(gcc -dumpmachine) -c bpf/classifier.c -o /tmp/classifier.o
 RUN if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi \
@@ -11,8 +12,8 @@ RUN if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi \
     && cargo build --locked --release
 
 FROM debian:bookworm-slim
-LABEL org.opencontainers.image.title="shape"
-RUN apt-get update && apt-get install -y --no-install-recommends iproute2 ca-certificates libbpf1 && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/release/shape /usr/local/bin/shape
+LABEL org.opencontainers.image.title="shape-agent"
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 ca-certificates libbpf1 openssl && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/shape-agent /usr/local/bin/shape
 COPY --from=build /tmp/classifier.o /usr/local/lib/shape/classifier.o
 ENTRYPOINT ["/usr/local/bin/shape"]
