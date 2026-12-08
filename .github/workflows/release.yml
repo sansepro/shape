@@ -1,66 +1,87 @@
 name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - 'agent-v*'
+      - 'controller-v*'
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
+# Independent queues: do not cancel pending releases of either component.
 concurrency:
-  group: release-${{ github.repository }}
+  group: release-${{ github.repository }}-${{ startsWith(github.ref_name, 'agent-v') && 'agent' || 'controller' }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
   image:
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [agent, controller]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Image metadata
         id: meta
         env:
-          TAG: ${{ github.event.release.tag_name }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
-          GH_TOKEN: ${{ github.token }}
-          COMPONENT: ${{ matrix.component }}
+          TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo 'Use a SemVer release tag.' >&2; exit 1; }
-          [[ ${#TAG} -le 128 ]]
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-${COMPONENT}"
+          [[ "$TAG" =~ ^(agent|controller)-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo 'Use agent-vX.Y.Z or controller-vX.Y.Z (optional SemVer prerelease).' >&2; exit 1; }
+          component=${BASH_REMATCH[1]}
+          prerelease=${BASH_REMATCH[5]}
+          [[ ${#TAG} -le 128 ]] || { echo 'Tag exceeds Docker tag length.' >&2; exit 1; }
+          if [[ -n "$prerelease" ]]; then
+            IFS=. read -ra identifiers <<< "${prerelease#-}"
+            for id in "${identifiers[@]}"; do
+              [[ ! "$id" =~ ^0[0-9]+$ ]] || { echo 'Numeric prerelease identifiers must not have leading zeros.' >&2; exit 1; }
+            done
+          fi
           {
-            echo "image=$image"
-            echo 'tags<<EOF'
-            echo "$image:$TAG"
-            if [[ "$PRERELEASE" == false && "$TAG" != *-* ]]; then
-              latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) || { echo '::warning::Could not determine latest release' >&2; latest=""; }
-              if [[ "$latest" == "$TAG" ]]; then echo "$image:latest"; fi
-            fi
-            echo EOF
+            echo "component=$component"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-$component"
+            echo "tag=$TAG"
+            if [[ -n "$prerelease" ]]; then echo 'prerelease=true'; else echo 'prerelease=false'; fi
           } >> "$GITHUB_OUTPUT"
+      - name: Check existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s 'add // []')
+          release=$(jq -c --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | first // null' <<< "$releases")
+          if [[ "$release" == null ]]; then
+            echo 'state=new' >> "$GITHUB_OUTPUT"
+          elif [[ $(jq -r '.draft' <<< "$release") == true ]]; then
+            echo 'state=draft' >> "$GITHUB_OUTPUT"
+          else
+            # A published version is immutable in this workflow. A rerun verifies it.
+            digest=$(jq -r '.body // ""' <<< "$release" | sed -nE 's/^\*\*SHA-256:\*\* `((sha256:)[0-9a-f]{64})`$/\1/p')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Existing release has no unique SHA-256 digest; refusing to overwrite a published version.' >&2; exit 1; }
+            echo 'state=published' >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
       - name: Resolve Rust dependencies
-        if: matrix.component == 'agent'
+        if: steps.meta.outputs.component == 'agent' && steps.existing.outputs.state != 'published'
         run: |
           if [ ! -f Cargo.lock ]; then
             docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -e CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback -v "$PWD:/src" -w /src rust:1.90-bookworm cargo generate-lockfile
           fi
       - uses: actions/upload-artifact@v4
-        if: matrix.component == 'agent'
+        if: steps.meta.outputs.component == 'agent' && steps.existing.outputs.state != 'published'
         with:
-          name: cargo-lock-${{ github.run_attempt }}
+          name: cargo-lock-${{ github.run_id }}-${{ github.run_attempt }}
           path: Cargo.lock
           if-no-files-found: error
       - name: Resolve JavaScript dependencies
-        if: matrix.component == 'controller'
+        if: steps.meta.outputs.component == 'controller' && steps.existing.outputs.state != 'published'
         run: |
           for dir in controller web; do
             if [ ! -f "$dir/package-lock.json" ]; then
@@ -68,13 +89,15 @@ jobs:
             fi
           done
       - uses: actions/upload-artifact@v4
-        if: matrix.component == 'controller'
+        if: steps.meta.outputs.component == 'controller' && steps.existing.outputs.state != 'published'
         with:
-          name: npm-locks-${{ github.run_attempt }}
+          name: npm-locks-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             controller/package-lock.json
             web/package-lock.json
+          if-no-files-found: error
       - uses: docker/setup-qemu-action@v3
+        if: steps.existing.outputs.state != 'published'
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
@@ -84,22 +107,99 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build, test and publish
+        id: build
+        if: steps.existing.outputs.state != 'published'
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile.${{ matrix.component }}
+          file: Dockerfile.${{ steps.meta.outputs.component }}
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
           labels: |
-            org.opencontainers.image.title=shape-${{ matrix.component }}
+            org.opencontainers.image.title=shape-${{ steps.meta.outputs.component }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ github.event.release.tag_name }}
-          cache-from: type=gha,scope=shape-${{ matrix.component }}-release
-          cache-to: type=gha,mode=max,scope=shape-${{ matrix.component }}-release,ignore-error=true
-      - name: Inspect image
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=shape-${{ steps.meta.outputs.component }}-release
+          cache-to: type=gha,mode=max,scope=shape-${{ steps.meta.outputs.component }}-release,ignore-error=true
+      - name: Verify published image and prepare release notes
+        id: verify
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: docker buildx imagetools inspect "$IMAGE:$TAG"
+          TAG: ${{ steps.meta.outputs.tag }}
+          EXPECTED: ${{ steps.build.outputs.digest || steps.existing.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^sha256:[0-9a-f]{64}$ ]]
+          actual=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest.Digest}}' | jq -er '.')
+          [[ "$actual" == "$EXPECTED" ]] || { echo 'Registry digest does not match expected digest.' >&2; exit 1; }
+          manifest=$(docker buildx imagetools inspect "$IMAGE@$actual" --raw)
+          platform_digest() {
+            jq -er --arg arch "$1" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest] | if length == 1 and (.[0] | test("^sha256:[0-9a-f]{64}$")) then .[0] else error("missing or ambiguous platform digest") end' <<< "$manifest"
+          }
+          amd64=$(platform_digest amd64)
+          arm64=$(platform_digest arm64)
+          {
+            printf '**Image:** `%s:%s`\n\n' "$IMAGE" "$TAG"
+            printf '**SHA-256:** `%s`\n\n' "$actual"
+            printf '| Platform | SHA-256 |\n| --- | --- |\n'
+            printf '| linux/amd64 | `%s` |\n| linux/arm64 | `%s` |\n\n' "$amd64" "$arm64"
+            printf '```bash\ndocker pull %s@%s\n```\n' "$IMAGE" "$actual"
+          } > "$RUNNER_TEMP/shape-release.md"
+          echo "digest=$actual" >> "$GITHUB_OUTPUT"
+      - name: Select component latest
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPONENT: ${{ steps.meta.outputs.component }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          DIGEST: ${{ steps.verify.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$PRERELEASE" == true ]]; then
+            echo 'promoted=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Compare stable, published releases of this component only.
+          stable=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r --arg component "$COMPONENT" '.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^" + $component + "-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))')
+          newest=$(printf '%s\n%s\n' "$stable" "$TAG" | LC_ALL=C sort -V | tail -n 1)
+          if [[ "$newest" != "$TAG" ]]; then
+            echo 'promoted=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo 'promoted=true' >> "$GITHUB_OUTPUT"
+      - name: Publish GitHub release
+        if: steps.existing.outputs.state != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          EXISTING: ${{ steps.existing.outputs.state }}
+          LATEST: ${{ steps.latest.outputs.promoted }}
+        run: |
+          set -euo pipefail
+          args=(--title "$TAG" --notes-file "$RUNNER_TEMP/shape-release.md" "--prerelease=$PRERELEASE" "--latest=$LATEST" --verify-tag)
+          if [[ "$EXISTING" == draft ]]; then
+            gh release edit "$TAG" "${args[@]}" --draft=false
+          else
+            gh release create "$TAG" "${args[@]}"
+          fi
+      - name: Update component latest
+        if: steps.latest.outputs.promoted == 'true'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.verify.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          actual=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest.Digest}}' | jq -er '.')
+          [[ "$actual" == "$DIGEST" ]] || { echo 'latest digest mismatch' >&2; exit 1; }
+      - name: Release summary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          printf '## %s\n\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/shape-release.md" >> "$GITHUB_STEP_SUMMARY"
