@@ -59,3 +59,16 @@ export function createNode(state,body){if(state.nodes.length>=1000)fail('Лим�
 export function nodeProfiles(state,body){if(!Array.isArray(body)||body.length>256)fail('Некорректные профили агента');const used=new Set();const ids=new Set();return body.map(p=>{if(!obj(p))fail('Некорректный профиль');const t=tag(p.tag);if(used.has(t))fail(`Повторяющийся Inbound Tag: ${t}`);used.add(t);const id=typeof p.id==='string'&&/^[0-9a-f-]{36}$/.test(p.id)?p.id:randomUUID();if(ids.has(id))fail('Повторяющийся ID профиля');ids.add(id);return {id,name:label(p.name||t),tag:t,rule_id:p.rule_id?find(state.rules,p.rule_id).id:null}})}
 export function publicRuntime(n,live){const l=live.get(n.id);const online=!!l?.ready&&!!l?.call&&!l.call.destroyed&&Date.now()-l.last<30000;return {id:n.id,applied_revision:l?.applied??0,last_seen:l?.last??null,online,error:l?.error??null,status:l?.telemetry?.status??null,inbounds:l?.telemetry?.inbounds??{}}}
 export function publicState(s,live){return {settings:s.settings,rules:s.rules,exclusions:s.exclusions,webhook_default_token:s.webhook_default_token,nodes:s.nodes.map(n=>({...publicRuntime(n,live),name:n.name,setting_id:n.setting_id,profiles:n.profiles,webhook_token:n.webhook_token,effective_webhook_token:n.desired.settings.webhook_token,enabled:n.enabled,enrolled:!!n.fingerprint,registration_expires:n.registration_expires,desired_revision:n.desired.revision,inbounds:live.get(n.id)?.telemetry?.inbounds??{}}))}}
+
+// A presentation-only change: retain object identity/configuration and reject
+// stale or incomplete permutations (including concurrent creation/deletion).
+export function reorderCatalog(state,kind,base,order){
+ if(!['nodes','settings','rules'].includes(kind))fail('Неизвестный каталог');
+ const current=state[kind],ids=current.map(v=>v.id);
+ if(!Array.isArray(base)||!Array.isArray(order)||base.length>1000||order.length>1000||base.some(v=>typeof v!=='string')||order.some(v=>typeof v!=='string'))fail('Некорректный порядок');
+ if(base.length!==ids.length||base.some((v,i)=>v!==ids[i]))fail('Список изменился. Повторите сортировку.',409);
+ const map=new Map(current.map(v=>[v.id,v]));
+ if(order.length!==ids.length||new Set(order).size!==ids.length||order.some(v=>!map.has(v)))fail('Некорректный порядок');
+ state[kind]=order.map(v=>map.get(v));
+ return order.slice();
+}

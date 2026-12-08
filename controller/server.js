@@ -15,7 +15,7 @@ import {Challenges} from './challenges.js';
 import {initializeCA} from './pki.js';
 import {PROTOCOL,agentAuthenticator} from './agent-auth.js';
 import {deployment} from './deployment.js';
-import {Problem,createNode,recompute,find,settings,rules,label,emails,nodeProfiles,issue,secret,digest,publicState,publicRuntime,migrate,webhookToken,deleteSetting,registrationCandidate,finishRegistration} from './model.js';
+import {Problem,createNode,recompute,find,settings,rules,label,emails,nodeProfiles,issue,secret,digest,publicState,publicRuntime,migrate,webhookToken,deleteSetting,registrationCandidate,finishRegistration,reorderCatalog} from './model.js';
 import {subscription,lease,expire,reset,acceptDelta,summary,accountView,accountPage,historyView,dirtyHistory,restoreHistory} from './telemetry.js';
 import {shouldSend,sent,acknowledge} from './sync.js';
 const exec=promisify(execFile), ROOT=fileURLToPath(new URL('../',import.meta.url));
@@ -139,6 +139,7 @@ async function api(req,res,path,params){const method=req.method;const ip=req.soc
     if(path==='/api/state'&&method==='GET'){
         if(params.get('generation')===generation)return json(res,200,{generation,runtime:true,nodes:state.nodes.map(n=>publicRuntime(n,live))});return json(res,200,{...publicState(state,live),generation});}
     if(path==='/api/audit'&&method==='GET')return json(res,200,store.audit());
+    if(path==='/api/order'&&method==='PUT'){const b=await body(req,131072);const names={nodes:'агентов',settings:'настроек',rules:'профилей'};if(typeof b.kind!=='string'||!Object.hasOwn(names,b.kind))error('Неизвестный каталог',400);const order=await mutate('Сортировка '+names[b.kind],s=>reorderCatalog(s,b.kind,b.base,b.order));return json(res,200,{order});}
     if(path==='/api/webhook'&&method==='PUT'){const b=await body(req);await mutate('Общий webhook token',s=>{s.webhook_default_token=webhookToken(b.token)});return json(res,200,{ok:true})}
     if(path==='/api/exclusions'&&method==='PUT'){const b=await body(req);await mutate('Общие исключения',s=>{s.exclusions=emails(b.emails)});return json(res,200,{ok:true})}
     for(const kind of ['settings','rules']){const id=itemId(path,kind);if(path===`/api/${kind}`&&method==='POST'){const b=await body(req);const newId=randomUUID();await mutate(kind==='settings'?'Создание настроек':'Создание правил',s=>{if(s[kind].length>=1000)error('Лимит объектов',400);const v={id:newId,name:label(b.name),values:kind==='settings'?settings(b.values):rules(b.values)};if(kind==='settings')v.exclusions=emails(b.exclusions||[]);s[kind].push(v)});return json(res,201,{id:newId})}if(id&&!id.action&&method==='PUT'){const b=await body(req);await mutate(kind==='settings'?'Изменение настроек':'Изменение правил',s=>{const v=find(s[kind],id.id);v.name=label(b.name);v.values=kind==='settings'?settings(b.values):rules(b.values);if(kind==='settings')v.exclusions=emails(b.exclusions||[])});return json(res,200,{ok:true})}if(id&&!id.action&&method==='DELETE'){await mutate(kind==='settings'?'Удаление настроек':'Удаление правил',s=>{find(s[kind],id.id);if(kind==='settings'){deleteSetting(s,id.id);return;}if(kind==='rules'&&s.nodes.some(n=>n.profiles.some(p=>p.rule_id===id.id)))error('Правила используются',409);s[kind]=s[kind].filter(v=>v.id!==id.id)});return json(res,200,{ok:true})}}

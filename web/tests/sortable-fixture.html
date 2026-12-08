@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0;color:white;background:#000}.agent-grid{display:grid;grid-template-columns:repeat(2,240px);gap:10px;padding:12px}.agent-card{height:100px;border:1px solid #444;position:relative}.card-link{position:absolute;inset:0}.sort-grip{position:relative;z-index:3;touch-action:none}.sort-ghost{position:fixed;pointer-events:none;opacity:.72;background:#333}.sort-ghost *{pointer-events:none}.agent-card[data-sort-placeholder]{border:1px dashed white}.agent-card[data-sort-placeholder]>*{visibility:hidden}</style>
+<div class="agent-grid" id="list"></div>
+<script type="module">
+import {sortable} from '../src/sortable.js';
+let ids=['a','b','c','d'],root=document.querySelector('#list');window.commits=[];window.clicks=0;
+for(const id of ids){const el=document.createElement('article');el.className='agent-card';el.dataset.sortId=id;el.innerHTML=`<a class="card-link" href="#${id}"></a><button type="button" class="sort-grip" data-sort-grip>grip</button><span>${id}</span>`;el.querySelector('a').onclick=e=>{e.preventDefault();window.clicks++};root.append(el)}
+const render=order=>{for(const id of order||ids)root.append(root.querySelector(`[data-sort-id="${id}"]`))};
+const options=()=>({ids,disabled:false,preview:render,commit:(base,order)=>{window.commits.push({base,order});ids=order;render(order);action.update(options())}});
+const action=sortable(root,options());window.ready=true;
+</script>
