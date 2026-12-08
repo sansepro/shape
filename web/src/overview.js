@@ -16,7 +16,7 @@ export function overviewMetrics(nodes){
   cpu:cores?cpu.reduce((a,{status:s})=>a+s.host_cpu_pct*s.host_cores,0)/cores:null,cores,cpuCount:cpu.length,
   ramUsed:ram.length?ram.reduce((a,{status:s})=>a+s.host_ram_used,0):null,
   ramTotal:ram.length?ram.reduce((a,{status:s})=>a+s.host_ram_total,0):null,ramCount:ram.length,
-  capacity:sum(['max_kbit']),limited:sum(['limited_up','limited_down']),ramp:sum(['ramp_up','ramp_down']),
+  limited:sum(['limited_up','limited_down']),ramp:sum(['ramp_up','ramp_down']),
   received:sum(['received']),rejected:sum(['rejected']),queue:sum(['queue_depth']),dropped:sum(['queue_dropped']),
   errors:sum(['tc_errors','reload_errors','snapshot_errors','stats_errors','repair_errors','state_errors']),
   dry:reported.filter(n=>n.status.dry_run).length

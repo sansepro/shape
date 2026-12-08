@@ -111,17 +111,18 @@ input[type=checkbox]:not(.switch):checked::before{transform:scale(1)}
 .stat-grid .stat-foot{line-height:1.45;overflow-wrap:anywhere}
 .agent-name .agent-count,.agent-name .agent-state{flex:none}
 .agent-name strong{min-width:0}
-.sort-hint{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px;padding-top:10px;padding-bottom:0;line-height:1.5}
-.sort-hint svg{flex:none}
-.sort-grip{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:1px solid transparent;border-radius:4px;color:#8e8e8e;background:transparent;cursor:grab;touch-action:none;user-select:none;-webkit-touch-callout:none}
-.sort-grip:hover:not(:disabled),.sort-grip:focus-visible{color:#f0f0f0;border-color:#454545;background:#171717}
-.sort-grip:disabled{opacity:.3;cursor:default}
-.sort-grip:active:not(:disabled){cursor:grabbing}
+
+
+
+
+
+
 .agent-foot{align-items:center}
-.agent-foot .card-grip{position:relative;z-index:3;margin-left:auto;height:32px;margin-top:-5px;margin-bottom:-5px}
+
 .catalog-name{display:flex;align-items:center;gap:8px;white-space:nowrap;min-width:max-content}
 .catalog-name .cell-title{min-width:max-content}
-[data-sort-id]{-webkit-user-drag:none}
+[data-sort-id]{-webkit-user-drag:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+[data-sort-id] .card-link{-webkit-touch-callout:none}
 .is-sorting,.sorting-active{cursor:grabbing!important;user-select:none!important;-webkit-user-select:none!important}
 .is-sorting [data-sort-id]{transition:none!important}
 .is-sorting .card-link{cursor:grabbing}
@@ -150,15 +151,24 @@ tr[data-sort-placeholder] td:last-child{border-right:1px dashed #737373}
  .node-heading>div:first-child{flex:1 1 110px}
  .node-heading>.actions{flex:0 1 auto;max-width:100%}
  .node-heading .actions{gap:6px}
- .sort-grip{width:36px;height:36px}
- .sort-hint{font-size:11px}
+
+
 }
 @media(max-width:480px){
  .node-heading>.actions{flex:0 0 auto;justify-content:flex-end}
  .node-heading>div:first-child{flex:1 1 100px}
  .node-heading .actions .action-label{display:none}
  .node-heading .actions .secondary,.node-heading .actions .primary{width:var(--control-height);min-width:var(--control-height);padding:0}
- .dock .dock-icon{width:40px}.dock>a.home .dock-icon{width:49px}.agent-foot .card-grip{height:36px}
+ .dock .dock-icon{width:40px}.dock>a.home .dock-icon{width:49px}
 }
 .page-heading>button:last-child{margin-left:auto}
 
+
+/* Overview disclosure: no button surface, keep the existing stats grid. */
+.overview-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap}
+.overview-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--control-height);padding:0 3px;background:transparent;border:0;color:var(--muted);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
+.overview-toggle:hover,.overview-toggle:focus-visible{color:var(--text);background:transparent}
+.overview-toggle svg{flex:none;transition:transform .18s ease}
+.overview-toggle svg.expanded{transform:rotate(180deg)}
+@media(max-width:480px){.overview-actions{gap:8px}.overview-toggle{font-size:11px}.overview-toggle span{max-width:95px;white-space:normal;line-height:1.2}.overview-actions .secondary{padding:0 10px}}
+@media(prefers-reduced-motion:reduce){.overview-toggle svg{transition:none}}

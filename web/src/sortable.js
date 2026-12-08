@@ -1,7 +1,7 @@
 import {moveId,equalOrder} from './reorder.js';
 
-// A grip avoids hijacking scrolling on touch screens. On a mouse the entire
-// non-control row/card is also a long-press target. No native HTML drag events.
+// Hold the row/card itself. Touch scrolling remains native until the hold
+// completes; action buttons are excluded. No native HTML drag events.
 export function sortable(root,options){
  let opts=options,gesture=null,hold=null,ghost=null,blockClickUntil=0,frame=0,lastPoint=null;
  const items=()=>Array.from(root.querySelectorAll('[data-sort-id]'));
@@ -9,6 +9,7 @@ export function sortable(root,options){
  const clearHold=()=>{clearTimeout(hold);hold=null};
  const point=(e)=>({x:e.clientX,y:e.clientY});
  const valid=()=>!opts.disabled&&opts.ids.length>1;
+ const eligible=el=>!el.closest('button:not(.cell-title),input,select,textarea,summary,a:not(.card-link),[contenteditable="true"]');
  function makeGhost(el,rect){
    const clone=el.cloneNode(true);clone.removeAttribute('data-sort-id');clone.removeAttribute('data-sort-placeholder');
    let outer=clone;
@@ -49,10 +50,9 @@ export function sortable(root,options){
  function down(e){
    if(!valid()||gesture||e.button!==0||!e.isPrimary)return;
    const el=e.target.closest?.('[data-sort-id]');if(!el||!root.contains(el))return;
-   const grip=e.target.closest('[data-sort-grip]');
-   if(!grip&&(e.pointerType!=='mouse'||e.target.closest('button,input,select,textarea,summary,a:not(.card-link)')))return;
+   if(!eligible(e.target))return;
    if(!opts.ids.includes(el.dataset.sortId))return;
-   gesture={id:el.dataset.sortId,pointer:e.pointerId,start:point(e),base:opts.ids.slice(),order:opts.ids.slice(),active:false};
+   gesture={id:el.dataset.sortId,pointer:e.pointerId,touch:e.pointerType==='touch',start:point(e),base:opts.ids.slice(),order:opts.ids.slice(),active:false};
    hold=setTimeout(begin,320);
  }
  function move(e){
@@ -62,6 +62,10 @@ export function sortable(root,options){
    if(ghost){ghost.style.left=`${p.x-g.dx}px`;ghost.style.top=`${p.y-g.dy}px`}
    target(p);
  }
+ // Prevent native scrolling only on touch moves after the hold. A swipe
+ // before activation cancels the gesture and scrolls the page/table normally.
+ function touchMove(e){if(!gesture?.touch)return;if(e.touches.length!==1){cancel();return}if(gesture.active&&e.cancelable)e.preventDefault()}
+ function touchStart(e){if(gesture?.touch&&e.touches.length>1)cancel()}
  function finish(commit){
    clearHold();const g=gesture;gesture=null;cancelAnimationFrame(frame);frame=0;lastPoint=null;
    if(!g)return;
@@ -74,15 +78,16 @@ export function sortable(root,options){
  function pointerCancel(e){if(gesture?.pointer===e.pointerId)cancel()}
  function click(e){if(performance.now()<blockClickUntil){e.preventDefault();e.stopImmediatePropagation()}}
  function nativeDrag(e){if(e.target.closest?.('[data-sort-id]'))e.preventDefault()}
- function menu(e){if(gesture?.active||e.target.closest?.('[data-sort-grip]'))e.preventDefault()}
+ function menu(e){if(gesture?.active||(valid()&&e.target.closest?.('[data-sort-id]')&&eligible(e.target)))e.preventDefault()}
  function key(e){
    if(e.key==='Escape'&&gesture){e.preventDefault();cancel();return}
-   const grip=e.target.closest?.('[data-sort-grip]');if(!grip||!valid()||gesture)return;
+   const focus=e.target.closest?.('.card-link,.cell-title');if(!focus||!e.altKey||!valid()||gesture)return;
    const delta=({ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1})[e.key];if(!delta)return;
-   const id=grip.closest('[data-sort-id]')?.dataset.sortId,base=opts.ids.slice(),index=base.indexOf(id);
+   const id=focus.closest('[data-sort-id]')?.dataset.sortId,base=opts.ids.slice(),index=base.indexOf(id);
    if(index<0)return;e.preventDefault();const next=moveId(base,id,base[index+delta]);if(next!==base){opts.preview(next);opts.commit(base,next)}
  }
  root.addEventListener('pointerdown',down);root.addEventListener('click',click,true);root.addEventListener('contextmenu',menu);root.addEventListener('dragstart',nativeDrag);root.addEventListener('keydown',key);
+ window.addEventListener('touchmove',touchMove,{passive:false});window.addEventListener('touchstart',touchStart,{passive:true});
  window.addEventListener('pointermove',move,{passive:false});window.addEventListener('pointerup',up);window.addEventListener('pointercancel',pointerCancel);window.addEventListener('blur',cancel);
- return {update(value){opts=value;if(gesture&&(!valid()||!equalOrder(opts.ids,gesture.base)))cancel()},destroy(){cancel();root.removeEventListener('pointerdown',down);root.removeEventListener('click',click,true);root.removeEventListener('contextmenu',menu);root.removeEventListener('dragstart',nativeDrag);root.removeEventListener('keydown',key);window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',pointerCancel);window.removeEventListener('blur',cancel)}};
+ return {update(value){opts=value;if(gesture&&(!valid()||!equalOrder(opts.ids,gesture.base)))cancel()},destroy(){cancel();root.removeEventListener('pointerdown',down);root.removeEventListener('click',click,true);root.removeEventListener('contextmenu',menu);root.removeEventListener('dragstart',nativeDrag);root.removeEventListener('keydown',key);window.removeEventListener('touchmove',touchMove);window.removeEventListener('touchstart',touchStart);window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',pointerCancel);window.removeEventListener('blur',cancel)}};
 }
