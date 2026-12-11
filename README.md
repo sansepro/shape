@@ -63,6 +63,18 @@ docker compose up -d
 docker logs shape-controller
 ```
 
+### Обновление Controller
+
+```bash
+docker pull shape-controller && docker compose up -d shape-controller
+```
+
+### Обновление Agent
+
+```bash
+docker pull shape-agent && docker compose up -d shape-agent
+```
+
 ### Домен
 
 Направьте DNS-запись `shape.example.com` на Controller. Используйте HTTPS с HTTP/2; порты `8080` и `9443` оставьте приватными.
