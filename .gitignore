@@ -20,3 +20,8 @@ shape-token
 /controller/node_modules/
 /controller-data/
 /tls/
+
+# Generated network regression reports
+/maintenance-results-*/
+/final-results-*/
+/load-results-*/

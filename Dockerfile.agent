@@ -6,9 +6,9 @@ COPY Cargo.* build.rs ./
 COPY src ./src
 COPY protocol ./protocol
 COPY bpf ./bpf
-RUN clang -O2 -g -target bpf -I/usr/include/$(gcc -dumpmachine) -c bpf/classifier.c -o /tmp/classifier.o
+RUN clang -O2 -g -Werror=pass-failed -target bpf -I/usr/include/$(gcc -dumpmachine) -c bpf/classifier.c -o /tmp/classifier.o
 RUN if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi \
-    && cargo test --locked --release -- --skip diag::tests::live \
+    && cargo test --locked --release -- --skip network::diag::tests::live \
     && cargo build --locked --release
 
 FROM debian:bookworm-slim

@@ -83,18 +83,43 @@ async fn session(url:&str,m:&Arc<Metrics>,stop:&AtomicBool,updates:&SyncSender<U
     let ack=tokio::time::timeout(Duration::from_secs(10),stream.message()).await??.context("missing agent authentication")?;
     if ack.protocol_version!=3||!ack.authenticated{bail!("agent authentication rejected")}
     send(&tx,AgentMessage{applied_revision:m.revision.load(Ordering::Acquire),protocol_version:3,..Default::default()}).await?;
-    let mut tick=tokio::time::interval(Duration::from_secs(2));let mut last=Instant::now();let mut delta=Delta::default();let mut count=0u64;
+    let mut tick=tokio::time::interval(Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut initial_tick=tokio::time::interval(Duration::from_millis(100));
+    initial_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last=Instant::now();let mut delta=Delta::default();let mut count=0u64;let mut request_generation=0u64;
+    // Configuration application must not block subscription changes or telemetry.
+    let mut pending:Option<(u64,tokio::sync::oneshot::Receiver<Result<(),String>>,tokio::time::Instant)>=None;
     while !stop.load(Ordering::Relaxed){tokio::select!{
-        _=tick.tick()=>{if last.elapsed()>Duration::from_secs(45){bail!("controller heartbeat timeout")};let (summary,inbounds,rows)={let r=m.report.lock().unwrap();let summary=r.summary.clone();let inbounds=if count%3==0{Some(wire::Inbounds{rows:r.inbounds.clone()})}else{None};let rows=if delta.subscription!=0&&r.accounts_ready{Some(r.accounts.clone())}else{None};(summary,inbounds,rows)};let accounts=rows.as_ref().and_then(|rows|delta.update(rows,summary.as_ref().map(|s|s.users).unwrap_or(0)));count=count.wrapping_add(1);send(&tx,AgentMessage{applied_revision:m.revision.load(Ordering::Acquire),summary,inbounds,accounts,protocol_version:3,..Default::default()}).await?;},
-        next=stream.message()=>{let msg=next?.context("controller disconnected")?;last=Instant::now();if msg.protocol_version!=3{bail!("controller protocol version mismatch")};delta.set(msg.subscription);m.remote_accounts.store(msg.subscription,Ordering::Relaxed);if msg.revision==0{continue}
+        _=tick.tick()=>{
+            if last.elapsed()>Duration::from_secs(45){bail!("controller heartbeat timeout")};
+            let (summary,inbounds,rows)={let r=m.report.lock().unwrap();let summary=r.summary.clone();let inbounds=if count%3==0{Some(wire::Inbounds{rows:r.inbounds.clone()})}else{None};let rows=if delta.subscription!=0&&r.accounts_ready&&r.account_request==request_generation&&r.at.elapsed()<Duration::from_secs(10){Some(r.accounts.clone())}else{None};(summary,inbounds,rows)};
+            let accounts=rows.as_ref().and_then(|rows|delta.update(rows,summary.as_ref().map(|s|s.users).unwrap_or(0)));count=count.wrapping_add(1);
+            send(&tx,AgentMessage{applied_revision:m.revision.load(Ordering::Acquire),summary,inbounds,accounts,protocol_version:3,..Default::default()}).await?;
+        },
+        _=initial_tick.tick(),if delta.subscription!=0&&delta.sequence==0=>{
+            let snapshot={let r=m.report.lock().unwrap();if r.accounts_ready&&r.account_request==request_generation&&r.at.elapsed()<Duration::from_secs(10){Some((r.accounts.clone(),r.summary.as_ref().map(|s|s.users).unwrap_or(0)))}else{None}};
+            if let Some((rows,total))=snapshot{let accounts=delta.update(&rows,total);send(&tx,AgentMessage{applied_revision:m.revision.load(Ordering::Acquire),accounts,protocol_version:3,..Default::default()}).await?;}
+        },
+        result=async{match pending.as_mut(){Some((_,rx,deadline))=>tokio::time::timeout_at(*deadline,rx).await,None=>std::future::pending().await}}=>{
+            let (revision,_,_)=pending.take().expect("pending configuration");
+            let outcome=match result{Ok(Ok(v))=>v,_=>bail!("configuration application timed out")};
+            let (success,error)=match outcome{Ok(())=>(true,String::new()),Err(e)=>(false,e)};
+            send(&tx,AgentMessage{applied_revision:m.revision.load(Ordering::Acquire),result_revision:revision,success,error:error.chars().take(1024).collect(),protocol_version:3,..Default::default()}).await?;
+        },
+        next=stream.message()=>{
+            let msg=next?.context("controller disconnected")?;last=Instant::now();if msg.protocol_version!=3{bail!("controller protocol version mismatch")};
+            if delta.subscription!=msg.subscription{delta.set(msg.subscription);m.remote_accounts.store(msg.subscription,Ordering::Relaxed);request_generation=m.account_request.fetch_add(1,Ordering::AcqRel).wrapping_add(1);}
+            if msg.revision==0{continue}
             let current=m.revision.load(Ordering::Acquire);
-            let outcome=if msg.revision==current {Ok(())}else if msg.revision<current{Err("stale configuration revision".into())}else if msg.configuration_json.len()>LIMIT{Err("configuration too large".into())}else{match serde_json::from_slice::<Snapshot>(&msg.configuration_json){Ok(s) if s.revision==msg.revision=>{let (a,b)=tokio::sync::oneshot::channel();match updates.try_send(Update{snapshot:s,result:a}){Ok(())=>match tokio::time::timeout(Duration::from_secs(180),b).await{Ok(Ok(v))=>v,_=>bail!("configuration application timed out")},Err(_)=>Err("configuration worker busy".into())}},_=>Err("invalid configuration envelope".into())}};
-            last=Instant::now();let (success,error)=match outcome{Ok(())=>(true,String::new()),Err(e)=>(false,e)};
+            let outcome=if msg.revision==current {Ok(())}else if msg.revision<current{Err("stale configuration revision".into())}else if pending.is_some(){Err("configuration worker busy".into())}else if msg.configuration_json.len()>LIMIT{Err("configuration too large".into())}else{match serde_json::from_slice::<Snapshot>(&msg.configuration_json){Ok(s) if s.revision==msg.revision=>{let (a,b)=tokio::sync::oneshot::channel();match updates.try_send(Update{snapshot:s,result:a}){Ok(())=>{pending=Some((msg.revision,b,tokio::time::Instant::now()+Duration::from_secs(180)));continue},Err(_)=>Err("configuration worker busy".into())}},_=>Err("invalid configuration envelope".into())}};
+            let (success,error)=match outcome{Ok(())=>(true,String::new()),Err(e)=>(false,e)};
             send(&tx,AgentMessage{applied_revision:m.revision.load(Ordering::Acquire),result_revision:msg.revision,success,error:error.chars().take(1024).collect(),protocol_version:3,..Default::default()}).await?;
         }
     }}Ok(())
 }
-pub fn start(url:String,m:Arc<Metrics>,stop:Arc<AtomicBool>,updates:SyncSender<Update>){std::thread::spawn(move||{let rt=match tokio::runtime::Builder::new_current_thread().enable_all().build(){Ok(rt)=>rt,Err(e)=>{eprintln!("control runtime: {e}");return}};rt.block_on(async move{let mut wait=1u64;while !stop.load(Ordering::Relaxed){let began=Instant::now();if let Err(e)=session(&url,&m,&stop,&updates).await{eprintln!("controller connection: {e}");}m.remote_accounts.store(0,Ordering::Relaxed);if began.elapsed()>Duration::from_secs(60){wait=1;}let mut b=[0u8;1];let _=fs::File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut b));let jitter=(b[0] as u64)%10;for _ in 0..(wait*10+jitter){if stop.load(Ordering::Relaxed){return};tokio::time::sleep(Duration::from_millis(100)).await;}wait=(wait*2).min(30);}});});}
+
+pub fn start(url:String,m:Arc<Metrics>,stop:Arc<AtomicBool>,updates:SyncSender<Update>){std::thread::spawn(move||{let rt=match tokio::runtime::Builder::new_current_thread().enable_all().build(){Ok(rt)=>rt,Err(e)=>{eprintln!("control runtime: {e}");return}};rt.block_on(async move{let mut wait=1u64;while !stop.load(Ordering::Relaxed){let began=Instant::now();if let Err(e)=session(&url,&m,&stop,&updates).await{eprintln!("controller connection: {e}");}if m.remote_accounts.swap(0,Ordering::Relaxed)!=0{m.account_request.fetch_add(1,Ordering::AcqRel);}if began.elapsed()>Duration::from_secs(60){wait=1;}let mut b=[0u8;1];let _=fs::File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut b));let jitter=(b[0] as u64)%10;for _ in 0..(wait*10+jitter){if stop.load(Ordering::Relaxed){return};tokio::time::sleep(Duration::from_millis(100)).await;}wait=(wait*2).min(30);}});});}
 
 #[cfg(test)]mod tests{use super::*;#[test]fn profiles_derive_tags_and_inherit(){let s=Snapshot{revision:1,settings:json!({"max_limit":300,"speed_client":25,"webhook_token":"synthetic-test-token-00000000"}),profiles:json!({"WS":{},"RAW":{"speed_client":50}}),exclusions:vec!["free".into()]};let(c,p,_)=s.validate().unwrap();assert_eq!(c.tags.len(),2);assert_eq!(p["WS"].peak,25000);assert_eq!(p["RAW"].peak,50000);assert!(c.exclusions.contains("free"));let mut bad=s.clone();bad.settings["inbound_tags"]=json!(["WS"]);assert!(bad.validate().is_err());}#[test]fn zero_profiles_allowed(){let s=Snapshot{revision:1,settings:json!({"webhook_token":"synthetic-test-token-00000000"}),profiles:json!({}),exclusions:vec![]};assert!(s.validate().unwrap().0.tags.is_empty());}}
 

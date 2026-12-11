@@ -4,18 +4,22 @@ use std::{collections::{HashMap, HashSet}, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize,Serialize)]
 #[serde(rename_all="snake_case")]
-pub enum ShapeMode { Fixed, Adaptive, Congestion, Hybrid, Quota }
+pub enum ShapeMode { Fixed, Adaptive, Congestion, Hybrid, Quota, FairUse }
 #[derive(Clone, Debug, PartialEq,Serialize,Deserialize)]
 pub struct Policy {
     pub peak:u64, pub min:u64, pub trigger:f64, pub ramp:f64, pub recovery:f64,
     pub threshold:f64, pub idle:f64, pub average:f64, pub decay:f64, pub recovery_ramp:f64,
     pub mode:ShapeMode, pub congestion:f64, pub quota_bytes:u64,
+    #[serde(default="default_quota_window")] pub quota_window:f64,
+    #[serde(default="default_quota_penalty")] pub quota_penalty:f64,
 }
+fn default_quota_window()->f64{30.}
+fn default_quota_penalty()->f64{15.}
 impl Policy {
-    pub fn enabled(&self)->bool { self.min < self.peak && self.mode != ShapeMode::Fixed && (self.trigger>0.0 || self.mode==ShapeMode::Quota) }
+    pub fn enabled(&self)->bool { self.min < self.peak && !matches!(self.mode,ShapeMode::Fixed|ShapeMode::FairUse) && (self.trigger>0.0 || self.mode==ShapeMode::Quota) }
     fn validate(&self,max:u64)->Result<()> {
-        if !(1000<=self.min && self.min<=self.peak && self.peak<=max) {bail!("require 1 <= speed_client_min <= speed_client <= max_limit (Mbps)")}
-        if !(0.0..=86400.0).contains(&self.trigger) || !(2.0..=86400.0).contains(&self.ramp) || !(2.0..=86400.0).contains(&self.recovery) || !(0.01..=1.0).contains(&self.threshold) || !(0.0..self.threshold).contains(&self.idle) || !(0.0..=120.0).contains(&self.average) || !(0.0..=10.0).contains(&self.decay) || !(0.0..=86400.0).contains(&self.recovery_ramp) || !(0.01..=1.0).contains(&self.congestion) || self.quota_bytes==0 {bail!("invalid shaping policy")}
+        if self.mode!=ShapeMode::FairUse && !(1000<=self.min && self.min<=self.peak && self.peak<=max) {bail!("require 1 <= speed_client_min <= speed_client <= max_limit (Mbps)")}
+        if !(0.0..=86400.0).contains(&self.trigger) || !(2.0..=86400.0).contains(&self.ramp) || !(2.0..=86400.0).contains(&self.recovery) || !(0.01..=1.0).contains(&self.threshold) || !(0.0..self.threshold).contains(&self.idle) || !(0.0..=120.0).contains(&self.average) || !(0.0..=10.0).contains(&self.decay) || !(0.0..=86400.0).contains(&self.recovery_ramp) || !(0.01..=1.0).contains(&self.congestion) || self.quota_bytes==0 || !(1.0..=86400.0).contains(&self.quota_window) || !(1.0..=86400.0).contains(&self.quota_penalty) {bail!("invalid shaping policy")}
         Ok(())
     }
 }
@@ -47,6 +51,8 @@ struct Settings {
     recovery_ramp: f64,
     congestion_threshold: f64,
     quota_mb: u64,
+    quota_window: u64,
+    quota_penalty: u64,
     interface: String,
     webhook_token: Option<String>,
     webhook_port: u16,
@@ -85,6 +91,8 @@ impl Default for Settings {
         recovery_ramp: 15.0,
         congestion_threshold: 80.0,
         quota_mb: 1000,
+        quota_window: 30,
+        quota_penalty: 15,
         interface: "auto".into(),
         webhook_token: None,
         webhook_port: 9876,
@@ -121,7 +129,7 @@ impl Config {
             trigger: s.shape, ramp: s.ramp, recovery: s.recovery, threshold: s.threshold/100.0,
             idle: s.idle_pct/100.0, average: s.average_window, decay: s.decay,
             recovery_ramp: s.recovery_ramp, mode: s.mode, congestion: s.congestion_threshold/100.0,
-            quota_bytes: mb(s.quota_mb)? };
+            quota_bytes: mb(s.quota_mb)?, quota_window:s.quota_window as f64, quota_penalty:s.quota_penalty as f64 };
         if max > 100_000_000 { bail!("max_limit > 100000 Mbps") }
         default.validate(max)?;
         if !(1..=262144).contains(&s.max_flows) || !(500..=5000).contains(&s.sample_interval)
@@ -159,12 +167,12 @@ impl Config {
 #[derive(Deserialize,Default)]
 #[serde(default,deny_unknown_fields)]
 struct Override {
-    speed_client:Option<u64>,speed_client_min:Option<u64>,shape:Option<f64>,ramp:Option<f64>,recovery:Option<f64>,threshold:Option<f64>,idle_pct:Option<f64>,average_window:Option<f64>,decay:Option<f64>,recovery_ramp:Option<f64>,mode:Option<ShapeMode>,congestion_threshold:Option<f64>,quota_mb:Option<u64>,
+    speed_client:Option<u64>,speed_client_min:Option<u64>,shape:Option<f64>,ramp:Option<f64>,recovery:Option<f64>,threshold:Option<f64>,idle_pct:Option<f64>,average_window:Option<f64>,decay:Option<f64>,recovery_ramp:Option<f64>,mode:Option<ShapeMode>,congestion_threshold:Option<f64>,quota_mb:Option<u64>,quota_window:Option<u64>,quota_penalty:Option<u64>,
 }
 impl Override {
     fn apply(self,mut p:Policy,max:u64)->Result<Policy>{
         if let Some(v)=self.speed_client{p.peak=mbps(v)?}if let Some(v)=self.speed_client_min{p.min=mbps(v)?}
-        if let Some(v)=self.shape{p.trigger=v}if let Some(v)=self.ramp{p.ramp=v}if let Some(v)=self.recovery{p.recovery=v}if let Some(v)=self.threshold{p.threshold=v/100.0}if let Some(v)=self.idle_pct{p.idle=v/100.0}if let Some(v)=self.average_window{p.average=v}if let Some(v)=self.decay{p.decay=v}if let Some(v)=self.recovery_ramp{p.recovery_ramp=v}if let Some(v)=self.mode{p.mode=v}if let Some(v)=self.congestion_threshold{p.congestion=v/100.0}if let Some(v)=self.quota_mb{p.quota_bytes=mb(v)?}p.validate(max)?;Ok(p)
+        if let Some(v)=self.shape{p.trigger=v}if let Some(v)=self.ramp{p.ramp=v}if let Some(v)=self.recovery{p.recovery=v}if let Some(v)=self.threshold{p.threshold=v/100.0}if let Some(v)=self.idle_pct{p.idle=v/100.0}if let Some(v)=self.average_window{p.average=v}if let Some(v)=self.decay{p.decay=v}if let Some(v)=self.recovery_ramp{p.recovery_ramp=v}if let Some(v)=self.mode{p.mode=v}if let Some(v)=self.congestion_threshold{p.congestion=v/100.0}if let Some(v)=self.quota_mb{p.quota_bytes=mb(v)?}if let Some(v)=self.quota_window{p.quota_window=v as f64}if let Some(v)=self.quota_penalty{p.quota_penalty=v as f64}p.validate(max)?;Ok(p)
     }
 }
 #[derive(Deserialize)]
@@ -175,11 +183,21 @@ pub fn parse_profiles(c:&Config,text:&str)->Result<Profiles>{
     let f:ProfileFile=serde_json::from_str(text).context("invalid profiles JSON")?;
     if f.inbounds.keys().any(|tag|!c.tags.contains(tag)){bail!("profile tag not managed")}
     let mut out:Profiles=c.tags.iter().map(|t|(t.clone(),c.default.clone())).collect();
-    for (tag,p) in f.inbounds{out.insert(tag.clone(),p.apply(c.default.clone(),c.max).with_context(||format!("profile {tag}"))?);}Ok(out)
+    for (tag,p) in f.inbounds{out.insert(tag.clone(),p.apply(c.default.clone(),c.max).with_context(||format!("profile {tag}"))?);}for p in out.values_mut(){if p.mode==ShapeMode::FairUse{p.peak=c.max;p.min=1;}}Ok(out)
+}
+/// Equal work-conserving HTB rates for fair-use users, with other policies retaining
+/// their requested reservations when possible. All classes keep their own ceil.
+pub fn shared_reservations(policies:&[&Policy],max:u64)->Result<Vec<u64>>{
+    let fair=policies.iter().filter(|p|p.mode==ShapeMode::FairUse).count() as u64;
+    if fair==0{return reservations(&policies.iter().map(|p|p.min).collect::<Vec<_>>(),max)}
+    let reserved:u64=policies.iter().filter(|p|p.mode!=ShapeMode::FairUse).map(|p|p.min).sum();
+    let share=(max.saturating_sub(1).saturating_sub(reserved)/fair).max(1);
+    let minima:Vec<_>=policies.iter().map(|p|if p.mode==ShapeMode::FairUse{share}else{p.min}).collect();
+    reservations(&minima,max)
 }
 /// Distribute guaranteed rates proportionally only if requested minima exceed the root.
 pub fn reservations(minima:&[u64],max:u64)->Result<Vec<u64>>{let budget=max.saturating_sub(1);let n=minima.len() as u64;if n>budget{bail!("too many classes for root budget")};let sum:u64=minima.iter().sum();if sum<=budget{return Ok(minima.to_vec())}let extra=budget-n;let weights=sum-n;Ok(minima.iter().map(|&m|1+(((m-1) as u128*extra as u128)/weights as u128) as u64).collect())}
-#[cfg(test)] pub fn test_policy()->Policy{Policy{peak:10000,min:2000,trigger:60.,ramp:60.,recovery:30.,threshold:0.7,idle:0.2,average:0.,decay:0.5,recovery_ramp:15.,mode:ShapeMode::Adaptive,congestion:0.8,quota_bytes:100_000_000}}
+#[cfg(test)] pub fn test_policy()->Policy{Policy{peak:10000,min:2000,trigger:60.,ramp:60.,recovery:30.,threshold:0.7,idle:0.2,average:0.,decay:0.5,recovery_ramp:15.,mode:ShapeMode::Adaptive,congestion:0.8,quota_bytes:100_000_000,quota_window:30.,quota_penalty:15.}}
 #[cfg(test)] mod tests{use super::*;#[test]fn proportional(){let r=reservations(&[2000,10000,5000],10000).unwrap();assert!(r.iter().sum::<u64>()<=9999);assert!(r[1]>r[2]&&r[2]>r[0]);assert_eq!(reservations(&[2000,5000],10000).unwrap(),vec![2000,5000]);}#[test]fn overrides(){let p:Override=serde_json::from_str(r#"{"speed_client":30,"speed_client_min":5,"mode":"fixed"}"#).unwrap();let p=p.apply(test_policy(),100000).unwrap();assert_eq!(p.peak,30000);assert!(!p.enabled());assert!(serde_json::from_str::<Override>(r#"{"typo":1}"#).is_err());}}
 
 #[cfg(test)] mod profile_tests {
@@ -217,3 +235,12 @@ mod settings_tests {
     }
 }
 
+
+#[cfg(test)]mod fair_quota_tests{
+    use super::*;
+    fn fair()->Policy{let mut p=test_policy();p.mode=ShapeMode::FairUse;p.peak=100000;p.min=1;p}
+    #[test]fn fair_equal_shares(){let p=fair();assert_eq!(shared_reservations(&[&p],100000).unwrap(),vec![99999]);assert_eq!(shared_reservations(&[&p,&p],100000).unwrap(),vec![49999,49999]);assert_eq!(shared_reservations(&[&p,&p,&p,&p],100000).unwrap(),vec![24999;4]);}
+    #[test]fn mixed_modes_reserve_existing_minima(){let f=fair();let p=test_policy();assert_eq!(shared_reservations(&[&p,&f,&f],100000).unwrap(),vec![2000,48999,48999]);let mut p=test_policy();p.min=99999;let r=shared_reservations(&[&p,&f,&f],100000).unwrap();assert_eq!(r[1],r[2]);assert!(r.iter().sum::<u64>()<=99999);}
+    #[test]fn fair_policy_uses_root_not_hidden_speeds(){let c=Config::parse_managed(r#"{"webhook_token":"synthetic-unit-test-token-123","max_limit":5,"mode":"fair_use"}"#,HashSet::from(["WS".into()])).unwrap();let p=parse_profiles(&c,r#"{"inbounds":{"WS":{}}}"#).unwrap();assert_eq!(p["WS"].peak,5000);assert_eq!(p["WS"].min,1);assert!(!p["WS"].enabled());}
+    #[test]fn quota_defaults_and_profile_override(){let c=Config::parse(r#"{"webhook_token":"synthetic-unit-test-token-123","mode":"quota"}"#).unwrap();assert_eq!(c.default.quota_window,30.);assert_eq!(c.default.quota_penalty,15.);let p=parse_profiles(&c,r#"{"inbounds":{"DEFAULT":{"quota_window":20,"quota_penalty":5}}}"#).unwrap();assert_eq!(p["DEFAULT"].quota_window,20.);assert_eq!(p["DEFAULT"].quota_penalty,5.);assert!(parse_profiles(&c,r#"{"inbounds":{"DEFAULT":{"quota_window":0}}}"#).is_err());}
+}

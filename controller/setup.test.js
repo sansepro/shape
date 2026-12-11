@@ -39,3 +39,12 @@ test('registration token persists in deployment; consumed and legacy tokens are 
  const active=deployment(n,null,origin);assert.equal(active.token,null);assert.equal(active.registration_status,'used');assert.equal(active.registration_active,false);assert.ok(!active.compose.includes(`SHAPE_REGISTRATION_TOKEN`));assert.ok(active.compose.includes('./shape-data:/data'));
  delete n.registration_token;const legacy=deployment(n,null,origin);assert.equal(legacy.token,null);assert.ok(!legacy.compose.includes('SHAPE_REGISTRATION_TOKEN'));
 });
+
+test('deployment includes BPF capability and uses saved individual webhook token',()=>{
+ const s=initial();const {id,token}=createNode(s,{name:'Node',setting_id:s.settings[0].id});
+ const node=s.nodes.find(n=>n.id===id);recompute(s);
+ let out=deployment(node,token,origin);assert.match(out.compose,/cap_drop: \[ALL\]/);assert.match(out.compose,/cap_add: \[NET_ADMIN, BPF\]/);
+ node.webhook_token='a'.repeat(32);recompute(s);out=deployment(node,token,origin);
+ assert.equal(JSON.parse(out.routing_rule).webhook.headers['X-API-Key'],node.webhook_token);
+ node.webhook_token='';recompute(s);assert.equal(JSON.parse(deployment(node,token,origin).routing_rule).webhook.headers['X-API-Key'],s.webhook_default_token);
+});

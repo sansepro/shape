@@ -18,3 +18,8 @@ web/dist
 **/*.pem
 **/*.key
 **/*.secret
+
+# Generated network regression reports
+/maintenance-results-*/
+/final-results-*/
+/load-results-*/

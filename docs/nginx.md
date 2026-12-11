@@ -1,14 +1,14 @@
 # Nginx / WebSocket
 
-[Главная](../../README.md) · [Конфигурация](../../docs/configuration.md)
+[Главная](../README.md) · [Конфигурация](configuration.md)
 
 Пример VLESS + WebSocket с TLS на Nginx. Для прямого TCP/REALITY не требуется.
 
 | Файл | Назначение |
 |---|---|
-| [websocket.conf](websocket.conf) | Location существующего HTTPS server |
-| [inbound.json](inbound.json) | Фрагмент Inbound Xray |
-| [compose.agent.yml](../compose.agent.yml) | Agent |
+| [websocket.conf](../examples/nginx/websocket.conf) | Location существующего HTTPS server |
+| [inbound.json](../examples/nginx/inbound.json) | Фрагмент Inbound Xray |
+| [compose.agent.yml](../examples/compose.agent.yml) | Agent |
 
 1. Подключить Nginx и Remnanode к общей Docker-сети. Имя `remnanode` должно разрешаться из Nginx.
 2. Адаптировать порт и путь, сохранить существующих пользователей, TLS и маршрутизацию. Проверить `nginx -t`.

@@ -3,10 +3,10 @@ const number=(key,label,value,min,max,step=1,unit='')=>({key,label,value,min,max
 const select=(key,label,value,options)=>({key,label,value,options,type:'select'});
 const toggle=(key,label,value)=>({key,label,value,type:'boolean'});
 export const policyFields=[
- select('mode','Режим','adaptive',[['fixed','Фиксированный'],['adaptive','Адаптивный'],['congestion','По загрузке'],['hybrid','Гибридный'],['quota','По квоте']]),
+ select('mode','Режим','adaptive',[['fixed','Фиксированный'],['adaptive','Адаптивный'],['congestion','По загрузке'],['hybrid','Гибридный'],['quota','По квоте'],['fair_use','Общий канал']]),
  number('speed_client','Максимум',10,1,100000,1,'Мбит/с'),number('speed_client_min','Минимум',2,1,100000,1,'Мбит/с'),
  number('shape','До снижения',60,0,86400,.1,'с'),number('ramp','Плавное снижение',60,2,86400,.1,'с'),number('recovery','До возврата',30,2,86400,.1,'с'),
- number('threshold','Порог нагрузки',70,1,100,.1,'%'),number('idle_pct','Порог простоя',20,0,99.99,.1,'%'),number('average_window','Усреднение',10,0,120,.1,'с'),number('decay','Спад таймера',.5,0,10,.1),number('recovery_ramp','Плавный возврат',15,0,86400,.1,'с'),number('congestion_threshold','Порог канала',80,1,100,.1,'%'),number('quota_mb','Квота',1000,1,9000000000,1,'МБ')
+ number('threshold','Порог нагрузки',70,1,100,.1,'%'),number('idle_pct','Порог простоя',20,0,99.99,.1,'%'),number('average_window','Усреднение',10,0,120,.1,'с'),number('decay','Спад таймера',.5,0,10,.1),number('recovery_ramp','Плавный возврат',15,0,86400,.1,'с'),number('congestion_threshold','Порог канала',80,1,100,.1,'%'),number('quota_mb','Квота',1000,1,9000000000,1,'МБ'),number('quota_window','Окно квоты',30,1,86400,1,'с'),number('quota_penalty','Время ограничения',15,1,86400,1,'с')
 ];
 export const settingGroups=[
  {name:'Канал',fields:[number('max_limit','Общий лимит',100,1,100000,1,'Мбит/с'),{key:'interface',label:'Интерфейс',type:'text',value:'auto'},toggle('dry_run','Режим проверки',true)]},

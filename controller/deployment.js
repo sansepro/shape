@@ -13,7 +13,7 @@ export function deployment(node,token,publicUrl){
     environment:
       SHAPE_CONTROLLER_URL: ${JSON.stringify(publicUrl)}
 ${displayToken?`      SHAPE_REGISTRATION_TOKEN: ${JSON.stringify(displayToken)}\n`:''}    cap_drop: [ALL]
-    cap_add: [NET_ADMIN]
+    cap_add: [NET_ADMIN, BPF]
     security_opt: ["no-new-privileges:true"]
     read_only: true
     volumes:

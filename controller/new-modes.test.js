@@ -1,0 +1,8 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {initial,settings,rules,createNode,recompute,nodeProfiles} from './model.js';
+function fixture(){const s=initial();createNode(s,{name:'Node',setting_id:s.settings[0].id});return s}
+test('legacy settings gain quota defaults and validate new fields',()=>{assert.equal(settings({}).quota_window,30);assert.equal(settings({}).quota_penalty,15);assert.throws(()=>settings({quota_window:0}));assert.throws(()=>rules({quota_penalty:1.5}));assert.deepEqual(rules({quota_window:20,quota_penalty:5}),{quota_window:20,quota_penalty:5});});
+test('ordinary policy wire settings do not include new fields',()=>{const s=fixture();s.settings[0].values.quota_window=25;recompute(s);assert.equal(s.nodes[0].desired.settings.quota_window,undefined);const rev=s.nodes[0].desired.revision;s.settings[0].values.quota_window=45;recompute(s);assert.equal(s.nodes[0].desired.revision,rev);});
+test('quota default and profile overrides are transmitted',()=>{const s=fixture();s.rules.push({id:'r',values:rules({mode:'quota',quota_window:20,quota_penalty:7})});s.nodes[0].profiles=nodeProfiles(s,[{tag:'WS',rule_id:'r'}]);recompute(s);assert.equal(s.nodes[0].desired.settings.quota_window,30);assert.equal(s.nodes[0].desired.profiles.WS.quota_window,20);assert.equal(s.nodes[0].desired.profiles.WS.quota_penalty,7);});
+test('fair use ignores inactive speed values but other profiles still validate',()=>{const s=fixture();Object.assign(s.settings[0].values,{mode:'fair_use',max_limit:5});recompute(s);assert.equal(s.nodes[0].desired.settings.mode,'fair_use');s.rules.push({id:'r',values:{mode:'fixed'}});s.nodes[0].profiles=nodeProfiles(s,[{tag:'WS',rule_id:'r'}]);assert.throws(()=>recompute(s));});

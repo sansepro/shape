@@ -22,3 +22,11 @@ test('settings recovery preserves an incompatible assigned policy using last val
 test('display token does not permit replay after registration or revoke; no disclosure in state',()=>{
  const s=initial();const {token}=createNode(s,{name:'A',setting_id:s.settings[0].id});const n=s.nodes[0];recompute(s);assert.equal(registrationView(n).token,token);assert.equal(registrationCandidate(s,token,'csr'),n);n.csr_hash='csr';n.fingerprint='cert';assert.equal(registrationCandidate(s,token,'csr'),n);assert.throws(()=>registrationCandidate(s,token,'different'),e=>e.status===403);finishRegistration(n);assert.equal(registrationView(n).registration_status,'used');assert.throws(()=>registrationCandidate(s,token,'csr'),e=>e.status===403);assert.equal(registrationView(n).token,token);assert.ok(!JSON.stringify(publicState(s,new Map())).includes(token));const next=issue(n);assert.notEqual(token,next);assert.throws(()=>registrationCandidate(s,token,'csr'));assert.throws(()=>registrationCandidate(s,next,'csr',n.registration_expires));assert.equal(registrationView(n,n.registration_expires).registration_status,'expired');n.enabled=false;finishRegistration(n);assert.throws(()=>registrationCandidate(s,next,'csr'));assert.equal(registrationView(n).registration_status,'revoked');
 });
+
+test('exclusions accept opaque account IDs without numeric coercion or case folding',()=>{
+ const ids=['123','000123','AbC','abc','user-42','пользователь','user@example.test'];
+ assert.deepEqual(new Set(emails([...ids,'000123'])),new Set(ids));
+ assert.throws(()=>emails([123]));
+ assert.throws(()=>emails(['']));
+ assert.throws(()=>emails(['a\u0000b']));
+});

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v docker >/dev/null
 suffix=$$; target="shape-repair-target-$suffix"; sidecar="shape-repair-sidecar-$suffix"; work=$(mktemp -d)
-cleanup(){ docker rm -f "$sidecar" "$target" >/dev/null 2>&1 || true; rm -rf "$work"; }; trap cleanup EXIT
+cleanup(){ docker stop -t 15 "$sidecar" >/dev/null 2>&1 || true; docker rm -f "$sidecar" "$target" >/dev/null 2>&1 || true; rm -rf "$work"; }; trap cleanup EXIT
 mkdir -p "$work/data" "$work/config"; printf '{}\n' > "$work/config/profiles.json"
 docker build -f Dockerfile.agent -t shape:smoke .
 docker run -d --name "$target" python:3.12-alpine sleep 180 >/dev/null

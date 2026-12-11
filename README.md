@@ -1,6 +1,6 @@
-![Панель shape](docs/images/overview.webp)
-
 <div align="center">
+
+<img src="docs/images/logo.png" alt="shape" width="128" height="128">
 
 # shape
 
@@ -14,7 +14,7 @@
 
 [Controller](#controller) · [Agent](#agent) · [Правило Xray](#правило-xray)
 
-[Конфигурация](docs/configuration.md) · [Мониторинг](docs/monitoring.md) · [Диагностика](docs/diagnostics.md)
+[Конфигурация](docs/configuration.md) · [Мониторинг](docs/monitoring.md) · [Режимы](docs/modes.md) · [Диагностика](docs/diagnostics.md)
 
 </div>
 

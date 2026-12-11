@@ -17,6 +17,8 @@ COPY shared /app/shared
 COPY protocol /app/protocol
 RUN npm test
 COPY --from=web-build /src/web/dist /app/web/dist
+# Source archives may contain owner-only permissions; keep application code readable by node.
+RUN chmod -R a+rX /app/controller /app/shared /app/protocol /app/web/dist
 USER node
 ENV NODE_ENV=production
 EXPOSE 8080 9443

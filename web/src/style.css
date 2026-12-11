@@ -184,3 +184,44 @@ tr[data-sort-placeholder] td:last-child{border-right:1px dashed #737373}
 .agent-foot .card-delete:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(max-width:560px){.agent-card>.agent-meta{flex-direction:column;align-items:flex-start;row-gap:2px;line-height:1.4}.agent-meta>span{white-space:normal}}
 @media(prefers-reduced-motion:reduce){.agent-foot .card-delete{transition:none}}
+
+/* Shared select, with a body-level menu to avoid clipping in tables and dialogs. */
+.smart-select{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;min-height:39px;padding:9px 11px;background:var(--input,#080808);color:var(--text);border:1px solid var(--line-strong);border-radius:5px;font-size:12px;text-align:left;font-weight:400}
+.smart-select>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.smart-select>svg{flex:none;color:var(--muted);transition:transform .15s}
+.smart-select .placeholder{color:var(--muted)}
+.smart-select:hover:not(:disabled),.smart-select[aria-expanded=true]{border-color:var(--accent)}
+.smart-select[aria-expanded=true]>svg{transform:rotate(180deg)}
+.smart-select.filter-select{width:auto;min-width:140px}
+.editable-table .smart-select{min-width:135px;max-width:250px}
+.smart-select.page-size-select{width:74px;min-height:var(--control-height,32px);height:var(--control-height,32px);padding:0 8px}
+.smart-select-menu{position:fixed;z-index:1000;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent;background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:7px;padding:4px;box-shadow:0 8px 26px #0005;font-size:12px;box-sizing:border-box}
+.smart-select-option{display:flex;align-items:center;justify-content:space-between;gap:9px;padding:9px 10px;min-height:34px;border-radius:4px;cursor:pointer;line-height:1.35;overflow-wrap:anywhere}
+.smart-select-option>span:first-child{min-width:0}
+.smart-select-option[aria-selected=true]{font-weight:600;color:var(--accent)}
+.smart-select-option.is-active{background:var(--surface-3)}
+.profile-section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.profile-hint{margin:0;color:var(--muted);font-size:12px;line-height:1.5}
+.profile-add{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center}
+.profile-fields{display:grid;gap:8px}
+.profile-field{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2)}
+.profile-field>.icon-button{min-height:39px}
+.profile-empty{padding:18px 12px;border:1px dashed var(--line-strong);border-radius:7px;text-align:center;color:var(--muted);font-size:12px}
+@media(max-width:420px){.profile-add{gap:7px}.profile-add>.secondary{padding:0 9px}.profile-field{padding:9px}}
+
+/* Settings: a lone final field fills the whole row. */
+.settings-grid>.field:last-child:nth-child(odd){grid-column:1/-1}
+
+/* Keep the dry-run switch at the right edge of the settings header. */
+.settings-header{grid-template-columns:minmax(0,1fr) max-content;align-items:end}
+.settings-header>.field:first-child input{width:100%;min-width:0}
+.settings-header>.field:last-child{justify-self:end;align-items:flex-end}
+@media(max-width:760px){.settings-header{grid-template-columns:minmax(0,1fr)}.settings-header>.field:last-child{justify-self:start;align-items:flex-start}}
+
+/* Account freshness indicator, after the count in the panel header. */
+.account-stale-dot{display:inline-block;width:9px;height:9px;flex:0 0 9px;border-radius:50%;background:#eab308;border:1px solid #a16207;}
+
+/* Agent settings: the token always occupies its own full-width row. */
+.agent-webhook-field{grid-column:1/-1}
+
+.history-range{margin-top:7px;gap:4px 12px;color:var(--muted)}.history-range small{flex-basis:100%;color:var(--muted)}

@@ -75,8 +75,210 @@ impl Backend{
 
 /// Destruction multicast is a hint, not the authority: periodic cookie snapshots
 /// are retained to handle missed events, closed-but-not-destroyed sockets and queue loss.
-pub struct DestroyEvents(OwnedFd);
+const DESTROY_RCVBUF_REQUEST: libc::c_int = 4 * 1024 * 1024;
+const DESTROY_MAX_DATAGRAMS: usize = 4096;
+const DESTROY_MAX_EVENTS: usize = 16384;
+const DESTROY_MAX_TIME: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[derive(Default)]
+pub struct DestroyBatch {
+    pub closed: Vec<(Key,Cookie)>,
+    // These count indications of loss, not the number of lost kernel messages.
+    pub overruns: u64,
+    pub errors: u64,
+    pub budget_exhausted: bool,
+}
+
+// Keep valid frames already parsed even if a subsequent frame is malformed.
+// A malformed frame stops parsing that datagram; the next datagram is independent.
+fn parse_destroy(buf: &[u8], batch: &mut DestroyBatch) {
+    let mut i = 0;
+    while i < buf.len() {
+        if buf.len()-i < 16 { batch.errors += 1; break; }
+        let len = u32n(&buf[i..]) as usize;
+        if len < 16 || len > buf.len()-i { batch.errors += 1; break; }
+        let p = &buf[i+16..i+len];
+        match u16n(&buf[i+4..]) {
+            4 => batch.overruns += 1, // NLMSG_OVERRUN
+            2 => { // NLMSG_ERROR
+                if p.len() < 4 { batch.errors += 1; }
+                else { match u32n(p) as i32 {
+                    0 => {},
+                    e if e == -libc::ENOBUFS => batch.overruns += 1,
+                    _ => batch.errors += 1,
+                }}
+            },
+            20 => {
+                if p.len() < 72 { batch.errors += 1; }
+                else if p[0] == libc::AF_INET as u8 || p[0] == libc::AF_INET6 as u8 {
+                    let l = addr(p[0], &p[8..24], u16::from_be_bytes([p[4],p[5]]));
+                    let r = addr(p[0], &p[24..40], u16::from_be_bytes([p[6],p[7]]));
+                    let c = [u32n(&p[44..]),u32n(&p[48..])];
+                    if c != [u32::MAX;2] { batch.closed.push(((l,r),c)); }
+                } else { batch.errors += 1; }
+            },
+            _ => {},
+        }
+        if len == buf.len()-i { break; }
+        i += (len+3)&!3;
+        if i > buf.len() { batch.errors += 1; break; }
+    }
+}
+
+fn receive_buffer(raw: libc::c_int) -> u64 {
+    let mut value: libc::c_int = 0;
+    let mut len = std::mem::size_of_val(&value) as libc::socklen_t;
+    if unsafe { libc::getsockopt(raw, libc::SOL_SOCKET, libc::SO_RCVBUF,
+        (&mut value as *mut libc::c_int).cast(), &mut len) } == 0 && value > 0 {
+        value as u64
+    } else { 0 }
+}
+
+fn tune_destroy_buffer(raw: libc::c_int) -> u64 {
+    let target = 2 * DESTROY_RCVBUF_REQUEST as u64; // Linux reports the doubled size.
+    let current = receive_buffer(raw);
+    // Do not shrink an administrator's existing larger buffer.
+    if current >= target { return current; }
+    let set = |opt| unsafe { libc::setsockopt(raw, libc::SOL_SOCKET, opt,
+        (&DESTROY_RCVBUF_REQUEST as *const libc::c_int).cast(),
+        std::mem::size_of::<libc::c_int>() as libc::socklen_t) };
+    let _ = set(libc::SO_RCVBUF);
+    if receive_buffer(raw) < target {
+        // Already uses CAP_NET_ADMIN for TC. No new capability or sysctl is needed;
+        // if denied, continue with the actual available buffer.
+        let _ = set(libc::SO_RCVBUFFORCE);
+    }
+    receive_buffer(raw)
+}
+
+// Injectable receive loop: tests can model ENOBUFS without kernel privileges.
+// A loss indication never discards valid events from previous datagrams.
+fn drain_destroy(buf: &mut [u8], max_datagrams: usize, max_time: std::time::Duration,
+    mut receive: impl FnMut(&mut [u8]) -> io::Result<usize>) -> DestroyBatch {
+    let mut batch = DestroyBatch::default();
+    let start = std::time::Instant::now();
+    for _ in 0..max_datagrams {
+        match receive(buf) {
+            Ok(0) => return batch,
+            Ok(n) if n <= buf.len() => parse_destroy(&buf[..n], &mut batch),
+            Ok(_) => batch.errors += 1, // MSG_TRUNC: do not parse a partial datagram
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return batch,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => batch.overruns += 1,
+            Err(_) => { batch.errors += 1; return batch; },
+        }
+        if batch.closed.len() >= DESTROY_MAX_EVENTS || start.elapsed() >= max_time {
+            batch.budget_exhausted = true;
+            return batch;
+        }
+    }
+    batch.budget_exhausted = true;
+    batch
+}
+
+pub struct DestroyEvents { fd: OwnedFd, buf: Vec<u8>, receive_buffer: u64 }
 impl DestroyEvents {
- pub fn open()->Result<Self>{let raw=unsafe{libc::socket(libc::AF_NETLINK,libc::SOCK_RAW|libc::SOCK_CLOEXEC|libc::SOCK_NONBLOCK,libc::NETLINK_SOCK_DIAG)};if raw<0{return Err(io::Error::last_os_error().into())}let fd=unsafe{OwnedFd::from_raw_fd(raw)};let mut sa:libc::sockaddr_nl=unsafe{std::mem::zeroed()};sa.nl_family=libc::AF_NETLINK as u16;sa.nl_groups=1|4;if unsafe{libc::bind(raw,(&sa as *const libc::sockaddr_nl).cast(),std::mem::size_of_val(&sa) as _)}<0{return Err(io::Error::last_os_error().into())}Ok(Self(fd))}
- pub fn drain(&self)->Result<Vec<(Key,Cookie)>>{let mut result=vec![];let mut buf=[0u8;65536];for _ in 0..64{let n=unsafe{libc::recv(self.0.as_raw_fd(),buf.as_mut_ptr().cast(),buf.len(),libc::MSG_TRUNC)};if n<0{let e=io::Error::last_os_error();if e.kind()==io::ErrorKind::WouldBlock{break}return Err(e.into())}if n==0{break}if n as usize>buf.len(){bail!("destroy multicast truncated")};let mut i=0;while i+16<=n as usize{let len=u32n(&buf[i..]) as usize;if len<16||i+len>n as usize{bail!("invalid destroy event")};let p=&buf[i+16..i+len];if u16n(&buf[i+4..])==20&&p.len()>=72&&(p[0]==libc::AF_INET as u8||p[0]==libc::AF_INET6 as u8){let l=addr(p[0],&p[8..24],u16::from_be_bytes([p[4],p[5]]));let r=addr(p[0],&p[24..40],u16::from_be_bytes([p[6],p[7]]));let c=[u32n(&p[44..]),u32n(&p[48..])];if c!=[u32::MAX;2]{result.push(((l,r),c));}}i+=(len+3)&!3;}}Ok(result)}
+    pub fn open() -> Result<Self> {
+        let raw = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_SOCK_DIAG) };
+        if raw < 0 { return Err(io::Error::last_os_error().into()); }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let receive_buffer = tune_destroy_buffer(raw);
+        let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        sa.nl_family = libc::AF_NETLINK as u16;
+        sa.nl_groups = 1 | 4;
+        if unsafe { libc::bind(raw, (&sa as *const libc::sockaddr_nl).cast(), std::mem::size_of_val(&sa) as _) } < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Self { fd, buf: vec![0;65536], receive_buffer })
+    }
+    pub fn receive_buffer(&self) -> u64 { self.receive_buffer }
+    pub fn drain(&mut self) -> DestroyBatch {
+        let raw = self.fd.as_raw_fd();
+        drain_destroy(&mut self.buf, DESTROY_MAX_DATAGRAMS, DESTROY_MAX_TIME, |buf| {
+            let mut peer: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
+            let n = unsafe { libc::recvfrom(raw, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_TRUNC,
+                (&mut peer as *mut libc::sockaddr_nl).cast(), &mut len) };
+            if n < 0 { return Err(io::Error::last_os_error()); }
+            // Never interpret a userspace netlink sender as a kernel destroy hint.
+            if len as usize != std::mem::size_of_val(&peer) || peer.nl_family != libc::AF_NETLINK as u16 || peer.nl_pid != 0 {
+                // Count as an invalid datagram and continue without touching any flow.
+                return Ok(buf.len()+1);
+            }
+            Ok(n as usize)
+        })
+    }
+}
+
+#[cfg(test)]
+mod destroy_tests {
+    use super::*;
+    fn frame(cookie: u32) -> Vec<u8> {
+        let mut v = vec![0u8;88];
+        v[..4].copy_from_slice(&88u32.to_ne_bytes());
+        v[4..6].copy_from_slice(&20u16.to_ne_bytes());
+        v[16] = libc::AF_INET as u8;
+        v[20..22].copy_from_slice(&443u16.to_be_bytes());
+        v[22..24].copy_from_slice(&12345u16.to_be_bytes());
+        v[24..28].copy_from_slice(&[192,0,2,1]);
+        v[40..44].copy_from_slice(&[192,0,2,2]);
+        v[60..64].copy_from_slice(&cookie.to_ne_bytes());
+        v[64..68].copy_from_slice(&7u32.to_ne_bytes());
+        v
+    }
+    #[test]
+    fn loss_keeps_both_valid_datagrams() {
+        let mut reads = 0;
+        let mut buf = [0;256];
+        let batch = drain_destroy(&mut buf, 10, std::time::Duration::from_secs(1), |buf| {
+            reads += 1;
+            match reads {
+                1|3 => { buf[..88].copy_from_slice(&frame(reads)); Ok(88) },
+                2 => Err(io::Error::from_raw_os_error(libc::ENOBUFS)),
+                _ => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            }
+        });
+        assert_eq!(batch.overruns,1);
+        assert_eq!(batch.errors,0);
+        assert_eq!(batch.closed.iter().map(|(_,c)| *c).collect::<Vec<_>>(),vec![[1,7],[3,7]]);
+        assert!(!batch.budget_exhausted);
+    }
+    #[test]
+    fn malformed_suffix_preserves_prefix() {
+        let mut v = frame(5); v.extend_from_slice(&[0;16]);
+        let mut batch = DestroyBatch::default(); parse_destroy(&v,&mut batch);
+        assert_eq!(batch.closed.len(),1); assert_eq!(batch.closed[0].1,[5,7]); assert_eq!(batch.errors,1);
+    }
+    #[test]
+    fn truncation_and_receive_error_preserve_prefix() {
+        let mut reads = 0;
+        let mut buf = [0;128];
+        let batch = drain_destroy(&mut buf,10,std::time::Duration::from_secs(1),|buf| {
+            reads += 1;
+            match reads {
+                1 => {buf[..88].copy_from_slice(&frame(9)); Ok(88)},
+                2 => Ok(200),
+                _ => Err(io::Error::from_raw_os_error(libc::EIO)),
+            }
+        });
+        assert_eq!(batch.closed.len(),1); assert_eq!(batch.errors,2);
+    }
+    #[test]
+    fn bounded_drain_and_interrupt() {
+        let mut reads = 0;
+        let mut buf = [0;128];
+        let batch = drain_destroy(&mut buf,3,std::time::Duration::from_secs(1),|buf| {
+            reads += 1;
+            if reads==1 { return Err(io::Error::from(io::ErrorKind::Interrupted)); }
+            buf[..88].copy_from_slice(&frame(9)); Ok(88)
+        });
+        assert_eq!(reads,3); assert_eq!(batch.closed.len(),2); assert!(batch.budget_exhausted); assert_eq!(batch.errors,0);
+    }
+    #[test]
+    fn explicit_overrun_and_invalid_cookie() {
+        let mut v = vec![0;16]; v[..4].copy_from_slice(&16u32.to_ne_bytes()); v[4..6].copy_from_slice(&4u16.to_ne_bytes());
+        let mut invalid = frame(0); invalid[60..68].fill(0xff); v.extend(invalid); v.extend(frame(11));
+        let mut batch=DestroyBatch::default(); parse_destroy(&v,&mut batch);
+        assert_eq!(batch.overruns,1); assert_eq!(batch.closed.len(),1); assert_eq!(batch.closed[0].1,[11,7]);
+    }
 }

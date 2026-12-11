@@ -25,7 +25,7 @@ async fn handle(State(a):State<App>,req:Request)->Response{let method=req.method
  if method==Method::POST&&(path=="/api/reload"||path.starts_with("/api/profiles")){return error(403,"configuration is managed by Controller")}
  if method!=Method::POST||path!="/api/connection"{return reply(404)}inc(&a.m.received);
  let body=match tokio::time::timeout(Duration::from_secs(2),to_bytes(req.into_body(),16384)).await{Ok(Ok(b))=>b,_=>{inc(&a.m.rejected);return reply(400)}};
- match serde_json::from_slice::<Event>(&body){Ok(e)=>{a.m.queue_depth.fetch_add(1,Ordering::Relaxed);match a.tx.try_send(Queued{event:e,at:Instant::now()}){Ok(())=>reply(202),Err(TrySendError::Full(_))=>{a.m.queue_depth.fetch_sub(1,Ordering::Relaxed);inc(&a.m.queue_dropped);reply(503)},Err(TrySendError::Disconnected(_))=>{a.m.queue_depth.fetch_sub(1,Ordering::Relaxed);reply(503)}}},Err(_)=>{inc(&a.m.rejected);reply(400)}}
+ match serde_json::from_slice::<Event>(&body){Ok(e)=>{let key=match e.key(){Ok(key)=>key,Err(_)=>{inc(&a.m.rejected);return reply(400)}};let depth=a.m.queue_depth.fetch_add(1,Ordering::Relaxed)+1;match a.tx.try_send(Queued{event:e,key,at:Instant::now()}){Ok(())=>{a.m.queue_high_water.fetch_max(depth.min(a.c.queue_size as u64),Ordering::Relaxed);reply(202)},Err(TrySendError::Full(_))=>{a.m.queue_depth.fetch_sub(1,Ordering::Relaxed);inc(&a.m.queue_dropped);reply(503)},Err(TrySendError::Disconnected(_))=>{a.m.queue_depth.fetch_sub(1,Ordering::Relaxed);reply(503)}}},Err(_)=>{inc(&a.m.rejected);reply(400)}}
 }
 // Abstract addresses are scoped to the Linux network namespace. No filesystem entry
 // or unlink operation is needed, and bind fails if another listener owns the name.
@@ -41,7 +41,7 @@ async fn shutdown(stop:Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) { tokio::time::sleep(Duration::from_millis(100)).await; }
 }
 // Limit accepted sockets before Hyper reads a single byte. Each listener has
-// an independent connection budget; the authenticated request budget is shared.
+// an independent connection and request budget in Unix mode.
 const HEADER_TIMEOUT:Duration=Duration::from_secs(5);
 const CONNECTION_TIMEOUT:Duration=Duration::from_secs(30);
 fn spawn_connection<I>(io:I,base:App,connections:&Arc<tokio::sync::Semaphore>)
@@ -75,7 +75,7 @@ pub fn serve(listener:TcpListener, events:Option<UnixListener>, tx:SyncSender<Qu
         let base=App{access,c:Arc::new(c),tx,m,slots:Arc::new(tokio::sync::Semaphore::new(max_http))};
         if let Some(events)=events {
             let events=tokio::net::UnixListener::from_std(events)?;
-            let event_app=App{access:Access::Events,..base.clone()};
+            let event_app=App{access:Access::Events,slots:Arc::new(tokio::sync::Semaphore::new(max_http)),..base.clone()};
             tokio::try_join!(tcp_loop(listener,base,stop.clone(),max_http),unix_loop(events,event_app,stop,max_http))?;
         } else {tcp_loop(listener,base,stop,max_http).await?;}
         Ok(())
@@ -124,7 +124,7 @@ mod tests {
             let profiles=crate::config::parse_profiles(&producer_config,"{}").unwrap();
             let p=profiles["DEFAULT"].clone();
             let mut ctl=crate::Controller::new(producer_config,profiles,"{}".into(),publisher_metrics.clone());
-            ctl.users.insert(crate::state::Account{tag:"DEFAULT".into(),email:"synthetic@example.test".into()},crate::User{id:16,shape:[crate::adaptive::Shape::new(p.peak),crate::adaptive::Shape::new(p.peak)],rate:p.min,policy:p});
+            ctl.users.insert(crate::state::Account{tag:"DEFAULT".into(),email:"000123".into()},crate::User{id:16,shape:[crate::adaptive::Shape::new(p.peak),crate::adaptive::Shape::new(p.peak)],rate:p.min,policy:p,connections:0});
             // No snapshot should be exposed before an authenticated request.
             ctl.publish();
             assert!(!publisher_metrics.report.lock().unwrap().accounts_ready);
@@ -144,7 +144,7 @@ mod tests {
         let users:serde_json::Value=serde_json::from_str(body).unwrap();
         assert_eq!(users["total"].as_u64(),Some(1));
         assert_eq!(users["truncated"].as_bool(),Some(false));
-        assert_eq!(users["accounts"][0]["email"].as_str(),Some("synthetic@example.test"));
+        assert_eq!(users["accounts"][0]["email"].as_str(),Some("000123"));
         if mode=="unix" {
             let unix=||{let s=UnixStream::connect_addr(&SocketAddr::from_abstract_name(name[1..].as_bytes()).unwrap()).unwrap();s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();s};
             assert_eq!(request(tcp(),"POST","/api/connection",TOKEN,EVENT),404);
@@ -157,6 +157,25 @@ mod tests {
             assert_eq!(request(tcp(),"POST","/api/connection",TOKEN,EVENT),202);
         }
         let event=rx.recv_timeout(Duration::from_secs(2)).unwrap();assert_eq!(event.event.email,"test");assert!(rx.try_recv().is_err());
+        // Xray's email is an opaque account identifier, not a mail address.
+        let send=|body:&str|{
+            if mode=="unix" {
+                let stream=UnixStream::connect_addr(&SocketAddr::from_abstract_name(name[1..].as_bytes()).unwrap()).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                request(stream,"POST","/api/connection",TOKEN,body)
+            }else{request(tcp(),"POST","/api/connection",TOKEN,body)}
+        };
+        let mut body:serde_json::Value=serde_json::from_str(EVENT).unwrap();
+        for id in ["123","000123","AbC","user-42","пользователь","user@example.test"] {
+            body["email"]=serde_json::json!(id);
+            assert_eq!(send(&body.to_string()),202);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().event.email,id);
+        }
+        for id in [serde_json::json!(""),serde_json::json!("a\u{0000}b"),serde_json::json!("x".repeat(257)),serde_json::json!(123)] {
+            body["email"]=id;
+            assert_eq!(send(&body.to_string()),400);
+            assert!(rx.try_recv().is_err());
+        }
         stop.store(true,Ordering::Relaxed);thread.join().unwrap().unwrap();
         if mode=="unix" {assert!(UnixListener::bind_addr(&SocketAddr::from_abstract_name(name[1..].as_bytes()).unwrap()).is_ok());}
     }
