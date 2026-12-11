@@ -66,13 +66,13 @@ docker logs shape-controller
 ### Обновление Controller
 
 ```bash
-docker pull shape-controller && docker compose up -d shape-controller
+docker compose pull shape-controller && docker compose up -d shape-controller
 ```
 
 ### Обновление Agent
 
 ```bash
-docker pull shape-agent && docker compose up -d shape-agent
+docker compose pull shape-agent && docker compose up -d shape-agent
 ```
 
 ### Домен
